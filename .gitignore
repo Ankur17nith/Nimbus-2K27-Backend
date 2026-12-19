@@ -10,4 +10,4 @@ node_modules/
 .DS_Store
 Thumbs.db
 
-/src/generated/prisma
+/src/generated
