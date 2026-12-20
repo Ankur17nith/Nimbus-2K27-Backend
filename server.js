@@ -1,10 +1,13 @@
 
 import "dotenv/config";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import express from "express";
 
 import healthRoutes from "./src/routes/health.routes.js";
 import eventsRoutes from "./src/routes/events.routes.js";
 import qrRoutes from "./src/routes/qr.routes.js";
+import profileRoutes from "./src/modules/profile/profile.routes.js";
 import { getQrConfig } from "./src/config/qr.config.js";
 import notFound from "./src/middleware/notFound.middleware.js";
 import errorHandler from "./src/middleware/error.middleware.js";
@@ -23,11 +26,20 @@ app.use("/api/v1/events", eventsRoutes);
 // Mounted after the events router; it adds /events/:eventId/qr-sessions,
 // /qr-sessions/... and /attendance/scan under /api/v1.
 app.use("/api/v1", qrRoutes);
+app.use("/api/v1/profile", profileRoutes);
 
 app.use(notFound);
 
 app.use(errorHandler);
 
-app.listen(PORT, () => {
-    console.log(`Nimbus backend running on port ${PORT}`);
-});
+const isMain =
+    process.argv[1] &&
+    path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+
+if (isMain) {
+    app.listen(PORT, () => {
+        console.log(`Nimbus backend running on port ${PORT}`);
+    });
+}
+
+export default app;
