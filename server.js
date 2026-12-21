@@ -8,6 +8,7 @@ import healthRoutes from "./src/routes/health.routes.js";
 import eventsRoutes from "./src/routes/events.routes.js";
 import qrRoutes from "./src/routes/qr.routes.js";
 import profileRoutes from "./src/modules/profile/profile.routes.js";
+import leaderboardRoutes from "./src/routes/leaderboard.routes.js";
 import { getQrConfig } from "./src/config/qr.config.js";
 import notFound from "./src/middleware/notFound.middleware.js";
 import errorHandler from "./src/middleware/error.middleware.js";
@@ -27,6 +28,7 @@ app.use("/api/v1/events", eventsRoutes);
 // /qr-sessions/... and /attendance/scan under /api/v1.
 app.use("/api/v1", qrRoutes);
 app.use("/api/v1/profile", profileRoutes);
+app.use("/api/v1/leaderboards", leaderboardRoutes);
 
 app.use(notFound);
 

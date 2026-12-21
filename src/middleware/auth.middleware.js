@@ -49,4 +49,30 @@ export function requireAuth(req, res, next) {
     return next();
 }
 
+/**
+ * Optional dev auth middleware for public-or-personalized endpoints (e.g., GET /events).
+ * Populates req.user when a valid x-dev-user-id is provided in non-production,
+ * otherwise proceeds unauthenticated without error.
+ */
+export function optionalAuth(req, res, next) {
+    if (process.env.NODE_ENV === "production") {
+        return next();
+    }
+
+    const rawUserId = req.get("x-dev-user-id")?.trim();
+    if (!rawUserId || !UUID_REGEX.test(rawUserId)) {
+        return next();
+    }
+
+    const rawRole = req.get("x-dev-user-role")?.trim().toUpperCase();
+    const role = rawRole && VALID_ROLES.has(rawRole) ? rawRole : "STUDENT";
+
+    req.user = {
+        id: rawUserId,
+        role,
+    };
+
+    return next();
+}
+
 export default requireAuth;

@@ -41,11 +41,12 @@ function toIso(ms) {
  * code (so the screen can swap without a network round trip), and how long until
  * it must ask again.
  *
- * @param {{ id: string, expiresAt: Date }} session
+ * @param {{ id: string, eventId: string, expiresAt: Date }} session
  * @param {{ secret: string, rotationMs: number, graceMs: number, rotationSeconds: number, graceSeconds: number }} config
  * @param {Date} now
+ * @param {{ attendanceCount?: number, sessionAttendanceCount?: number } | null} [counts]
  */
-export function buildCodeBundle(session, config, now) {
+export function buildCodeBundle(session, config, now, counts = null) {
   const nowMs = now.getTime();
   const timing = { rotationMs: config.rotationMs, graceMs: config.graceMs };
   const key = deriveSessionKey(config.secret, session.id);
@@ -75,11 +76,13 @@ export function buildCodeBundle(session, config, now) {
     code: describe(counter, current),
     next: hasNext ? describe(counter + 1, nextWindow) : null,
     refreshInMs: current.rotatesAtMs - nowMs,
+    ...(counts ? counts : {}),
   };
 }
 
 /**
- * Presenter-side QR service: start, show and revoke a QR session.
+ * Presenter-side QR service: start, show, revoke sessions, and query live counts
+ * and attendee records for authorized organizers/admins.
  * Does NOT mark anyone present; that is the scan service.
  *
  * @param {{ getDb?: () => Promise<any>, now?: () => Date, getConfig?: () => ReturnType<typeof getQrConfig> }} [deps]
@@ -92,6 +95,29 @@ export function createQrService({
   function requireActor(actor) {
     if (!actor?.id) throw qrError("UNAUTHENTICATED");
     return actor;
+  }
+
+  async function loadEventForActor(db, eventId, actor, extraSelect = {}) {
+    const event = await db.event.findUnique({
+      where: { id: eventId },
+      select: {
+        id: true,
+        status: true,
+        endTime: true,
+        attendanceClosesAt: true,
+        createdById: true,
+        organizers: {
+          where: { userId: actor.id },
+          take: 1,
+          select: { userId: true },
+        },
+        ...extraSelect,
+      },
+    });
+
+    if (!event) throw qrError("EVENT_NOT_FOUND");
+    if (!canManageEvent(actor, event)) throw qrError("FORBIDDEN");
+    return event;
   }
 
   /**
@@ -123,6 +149,17 @@ export function createQrService({
     return session;
   }
 
+  async function loadLiveCounts(db, eventId, sessionId) {
+    if (typeof db.attendance?.count !== "function") return null;
+
+    const [attendanceCount, sessionAttendanceCount] = await Promise.all([
+      db.attendance.count({ where: { eventId } }),
+      db.attendance.count({ where: { qrSessionId: sessionId } }),
+    ]);
+
+    return { attendanceCount, sessionAttendanceCount };
+  }
+
   return {
     /**
      * Starts a QR session for a published event and returns its first code.
@@ -138,24 +175,8 @@ export function createQrService({
       const config = getConfig();
       const currentTime = now();
 
-      const event = await db.event.findUnique({
-        where: { id: eventId },
-        select: {
-          id: true,
-          status: true,
-          endTime: true,
-          attendanceClosesAt: true,
-          createdById: true,
-          organizers: {
-            where: { userId: actor.id },
-            take: 1,
-            select: { userId: true },
-          },
-        },
-      });
+      const event = await loadEventForActor(db, eventId, actor);
 
-      if (!event) throw qrError("EVENT_NOT_FOUND");
-      if (!canManageEvent(actor, event)) throw qrError("FORBIDDEN");
       if (event.status === "CANCELLED") throw qrError("EVENT_CANCELLED");
       if (event.status !== "PUBLISHED") throw qrError("EVENT_NOT_PUBLISHED");
 
@@ -192,11 +213,57 @@ export function createQrService({
         });
       });
 
-      return buildCodeBundle(session, config, currentTime);
+      const counts = await loadLiveCounts(db, eventId, session.id);
+      return buildCodeBundle(session, config, currentTime, counts);
     },
 
     /**
-     * The code the presenter screen should show right now.
+     * Returns the currently active QR session (and code bundle) for an event
+     * without revoking it, so a presenter screen can recover after reload.
+     *
+     * @param {string} eventId
+     * @param {{ id: string, role?: string }} actor
+     */
+    async getActiveSession(eventId, actor) {
+      requireActor(actor);
+      const db = await getDb();
+      const config = getConfig();
+      const currentTime = now();
+
+      await loadEventForActor(db, eventId, actor);
+
+      const session = await db.qrSession.findFirst({
+        where: {
+          eventId,
+          revokedAt: null,
+          expiresAt: { gt: currentTime },
+        },
+        orderBy: [{ createdAt: "desc" }],
+        select: { id: true, eventId: true, expiresAt: true },
+      });
+
+      if (!session) {
+        const attendanceCount =
+          typeof db.attendance?.count === "function"
+            ? await db.attendance.count({ where: { eventId } })
+            : 0;
+        return {
+          serverTime: currentTime.toISOString(),
+          active: false,
+          session: null,
+          attendanceCount,
+        };
+      }
+
+      const counts = await loadLiveCounts(db, eventId, session.id);
+      return {
+        active: true,
+        ...buildCodeBundle(session, config, currentTime, counts),
+      };
+    },
+
+    /**
+     * The code the presenter screen should show right now (plus live attendance count).
      * @param {string} sessionId
      * @param {{ id: string, role?: string }} actor
      */
@@ -210,7 +277,8 @@ export function createQrService({
       if (session.revokedAt) throw qrError("QR_SESSION_REVOKED");
       if (session.expiresAt <= currentTime) throw qrError("QR_SESSION_EXPIRED");
 
-      return buildCodeBundle(session, config, currentTime);
+      const counts = await loadLiveCounts(db, session.eventId, session.id);
+      return buildCodeBundle(session, config, currentTime, counts);
     },
 
     /**
@@ -245,13 +313,187 @@ export function createQrService({
         session: { id: session.id, revokedAt: currentTime.toISOString() },
       };
     },
+
+    /**
+     * Live attendance count for the presenter screen.
+     * @param {string} eventId
+     * @param {{ id: string, role?: string }} actor
+     */
+    async getEventAttendanceCount(eventId, actor) {
+      requireActor(actor);
+      const db = await getDb();
+      const currentTime = now();
+
+      await loadEventForActor(db, eventId, actor);
+
+      const activeSession =
+        typeof db.qrSession?.findFirst === "function"
+          ? await db.qrSession.findFirst({
+              where: {
+                eventId,
+                revokedAt: null,
+                expiresAt: { gt: currentTime },
+              },
+              orderBy: [{ createdAt: "desc" }],
+              select: { id: true, expiresAt: true },
+            })
+          : null;
+
+      const [attendanceCount, activeSessionAttendanceCount] = await Promise.all([
+        db.attendance.count({ where: { eventId } }),
+        activeSession
+          ? db.attendance.count({ where: { qrSessionId: activeSession.id } })
+          : Promise.resolve(0),
+      ]);
+
+      return {
+        serverTime: currentTime.toISOString(),
+        eventId,
+        attendanceCount,
+        activeSessionId: activeSession?.id ?? null,
+        activeSessionAttendanceCount,
+      };
+    },
+
+    /**
+     * Final/live list of attendees and points awarded for an event (admin / event organizer).
+     * @param {string} eventId
+     * @param {{ id: string, role?: string }} actor
+     * @param {{ limit?: number, offset?: number, search?: string }} [options]
+     */
+    async getEventAttendees(
+      eventId,
+      actor,
+      { limit = 50, offset = 0, search } = {}
+    ) {
+      requireActor(actor);
+      const db = await getDb();
+      const currentTime = now();
+
+      const event = await loadEventForActor(db, eventId, actor, {
+        title: true,
+        points: true,
+      });
+
+      const where = {
+        eventId,
+        ...(search
+          ? {
+              user: {
+                OR: [
+                  { name: { contains: search, mode: "insensitive" } },
+                  { email: { contains: search, mode: "insensitive" } },
+                  {
+                    studentProfile: {
+                      rollNumber: { contains: search, mode: "insensitive" },
+                    },
+                  },
+                ],
+              },
+            }
+          : {}),
+      };
+
+      const [totalAttendees, filteredTotal, rows, ledgerAgg] = await Promise.all([
+        db.attendance.count({ where: { eventId } }),
+        search
+          ? db.attendance.count({ where })
+          : Promise.resolve(null),
+        db.attendance.findMany({
+          where,
+          orderBy: [{ markedAt: "asc" }, { id: "asc" }],
+          take: limit,
+          skip: offset,
+          select: {
+            id: true,
+            markedAt: true,
+            qrSessionId: true,
+            user: {
+              select: {
+                id: true,
+                name: true,
+                email: true,
+                pictureUrl: true,
+                studentProfile: {
+                  select: {
+                    rollNumber: true,
+                    department: true,
+                    yearOfStudy: true,
+                  },
+                },
+              },
+            },
+            points: {
+              where: { reason: "ATTENDANCE" },
+              select: { id: true, amount: true, createdAt: true },
+            },
+          },
+        }),
+        typeof db.pointsLedger?.aggregate === "function"
+          ? db.pointsLedger.aggregate({
+              where: { eventId, reason: "ATTENDANCE" },
+              _sum: { amount: true },
+            })
+          : Promise.resolve({ _sum: { amount: 0 } }),
+      ]);
+
+      const total = filteredTotal ?? totalAttendees;
+      const items = rows.map((row) => {
+        const pointsAwarded = Array.isArray(row.points)
+          ? row.points.reduce((sum, entry) => sum + (entry.amount ?? 0), 0)
+          : 0;
+
+        return {
+          attendanceId: row.id,
+          markedAt: row.markedAt.toISOString(),
+          qrSessionId: row.qrSessionId,
+          pointsAwarded,
+          user: {
+            id: row.user.id,
+            name: row.user.name,
+            email: row.user.email,
+            pictureUrl: row.user.pictureUrl ?? null,
+            rollNumber: row.user.studentProfile?.rollNumber ?? null,
+            department: row.user.studentProfile?.department ?? null,
+            yearOfStudy: row.user.studentProfile?.yearOfStudy ?? null,
+          },
+        };
+      });
+
+      return {
+        serverTime: currentTime.toISOString(),
+        event: {
+          id: event.id,
+          title: event.title ?? null,
+          points: event.points ?? 0,
+          status: event.status.toLowerCase(),
+        },
+        summary: {
+          totalAttendees,
+          totalPointsAwarded: ledgerAgg?._sum?.amount ?? 0,
+        },
+        items,
+        pagination: {
+          limit,
+          offset,
+          total,
+          hasMore: offset + items.length < total,
+        },
+      };
+    },
   };
 }
 
 const defaultQrService = createQrService();
 
 export const startSession = (...args) => defaultQrService.startSession(...args);
+export const getActiveSession = (...args) =>
+  defaultQrService.getActiveSession(...args);
 export const getCurrentCode = (...args) =>
   defaultQrService.getCurrentCode(...args);
 export const revokeSession = (...args) =>
   defaultQrService.revokeSession(...args);
+export const getEventAttendanceCount = (...args) =>
+  defaultQrService.getEventAttendanceCount(...args);
+export const getEventAttendees = (...args) =>
+  defaultQrService.getEventAttendees(...args);

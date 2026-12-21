@@ -1,11 +1,10 @@
 import express from "express";
+import { optionalAuth } from "../middleware/auth.middleware.js";
 import { getEventById, listEvents } from "../controllers/events.controller.js";
 
 const router = express.Router();
 
-// TODO (Member 3 integration): Attach optionalAuth (or requireAuth if Events
-// requires sign-in) before these routes so `req.user.id` populates `hasMarked`.
-router.get("/", listEvents);
-router.get("/:id", getEventById);
+router.get("/", optionalAuth, listEvents);
+router.get("/:id", optionalAuth, getEventById);
 
 export default router;

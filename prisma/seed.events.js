@@ -66,6 +66,7 @@ async function main() {
       endTime: new Date(now.getTime() + 2 * hourMs),
       attendanceOpensAt: new Date(now.getTime() - 1 * hourMs),
       attendanceClosesAt: new Date(now.getTime() + 2 * hourMs),
+      points: 50,
       status: "PUBLISHED",
       publishedAt: new Date(now.getTime() - 48 * hourMs),
       clubId: club.id,

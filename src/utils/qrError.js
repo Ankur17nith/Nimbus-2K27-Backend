@@ -8,9 +8,11 @@ import { HttpError } from "./httpError.js";
 const DEFINITIONS = Object.freeze({
   UNAUTHENTICATED: [401, "Authentication required"],
   FORBIDDEN: [403, "You are not allowed to manage this event"],
+  USER_INACTIVE: [403, "User account is inactive or deleted"],
   EVENT_NOT_FOUND: [404, "Event not found"],
   QR_SESSION_NOT_FOUND: [404, "QR session not found"],
   INVALID_QR: [400, "Invalid QR code"],
+  DEVICE_ID_REQUIRED: [400, "Device identifier is required to mark attendance"],
   QR_CODE_EXPIRED: [
     410,
     "This QR code has expired. Scan the code currently shown on the screen",
@@ -22,6 +24,10 @@ const DEFINITIONS = Object.freeze({
   ATTENDANCE_NOT_OPEN_YET: [409, "Attendance has not opened yet"],
   ATTENDANCE_CLOSED: [409, "Attendance is closed for this event"],
   ALREADY_MARKED: [409, "Attendance already marked for this event"],
+  DEVICE_ALREADY_USED: [
+    409,
+    "Attendance for this event has already been marked from this device",
+  ],
 });
 
 export const QR_ERROR_CODES = Object.freeze(Object.keys(DEFINITIONS));

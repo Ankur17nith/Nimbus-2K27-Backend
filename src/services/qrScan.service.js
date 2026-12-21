@@ -1,6 +1,7 @@
 import { getQrConfig } from "../config/qr.config.js";
 import { qrError } from "../utils/qrError.js";
-import { verifyCode } from "../utils/qrToken.js";
+import { hashDeviceId, verifyCode } from "../utils/qrToken.js";
+import { awardAttendancePoints } from "./points.service.js";
 
 /**
  * Lazily resolves the shared Prisma client so unit tests can inject a mock
@@ -12,30 +13,62 @@ async function defaultGetDb() {
 }
 
 /**
- * Scan-side service: validates a scanned QR payload and records attendance.
+ * Determines whether a Prisma P2002 unique violation came from the device guard
+ * or the per-user duplicate attendance guard.
+ */
+async function resolveUniqueConflictError(db, err, { eventId, userId, deviceHash }) {
+  const target = err?.meta?.target;
+  const targetStr = Array.isArray(target) ? target.join(",") : String(target ?? "");
+  if (targetStr.includes("device_hash") || targetStr.includes("deviceHash")) {
+    return qrError("DEVICE_ALREADY_USED");
+  }
+  if (targetStr.includes("user_id") || targetStr.includes("userId")) {
+    return qrError("ALREADY_MARKED");
+  }
+
+  // Fallback when the adapter/mock omits meta.target: inspect which constraint collided.
+  if (db.attendance?.findUnique) {
+    const sameUser = await db.attendance.findUnique({
+      where: { eventId_userId: { eventId, userId } },
+      select: { id: true },
+    });
+    if (sameUser) return qrError("ALREADY_MARKED");
+  }
+
+  if (deviceHash && db.attendance?.findFirst) {
+    const sameDevice = await db.attendance.findFirst({
+      where: { eventId, deviceHash },
+      select: { id: true },
+    });
+    if (sameDevice) return qrError("DEVICE_ALREADY_USED");
+  }
+
+  return qrError("ALREADY_MARKED");
+}
+
+/**
+ * Scan-side service: validates a scanned QR payload, enforces single attendance
+ * per user and per device (when deviceId is supplied), and awards event points
+ * atomically inside the same database transaction.
  *
  * Check order (the first failure wins):
- *   1. payload integrity            -> INVALID_QR
- *   2. code time window + grace     -> QR_CODE_EXPIRED
- *   3. session exists               -> INVALID_QR
- *   4. session revoked / ended      -> QR_SESSION_REVOKED / QR_SESSION_EXPIRED
- *   5. event cancelled / unpublished-> EVENT_CANCELLED / EVENT_NOT_PUBLISHED
- *   6. already marked               -> ALREADY_MARKED
- *   7. attendance window            -> ATTENDANCE_NOT_OPEN_YET / ATTENDANCE_CLOSED
- *   8. insert (unique(event,user) is the final guard against races)
- *
- * The student is always taken from the authenticated session, never from the
- * request body. Every time comparison uses the server clock.
- *
- * `onAttendanceRecorded(tx, { attendance, userId, eventId })` runs inside the
- * same database transaction as the insert. Member 8's points award plugs in
- * here so attendance and points succeed or fail together.
+ *   1. user / required device check -> UNAUTHENTICATED / DEVICE_ID_REQUIRED
+ *   2. payload integrity            -> INVALID_QR
+ *   3. code time window + grace     -> QR_CODE_EXPIRED
+ *   4. active user status           -> UNAUTHENTICATED / USER_INACTIVE
+ *   5. session exists               -> INVALID_QR
+ *   6. session revoked / ended      -> QR_SESSION_REVOKED / QR_SESSION_EXPIRED
+ *   7. event cancelled / unpublished-> EVENT_CANCELLED / EVENT_NOT_PUBLISHED
+ *   8. already marked               -> ALREADY_MARKED
+ *   9. attendance window            -> ATTENDANCE_NOT_OPEN_YET / ATTENDANCE_CLOSED
+ *  10. same-device proxy check      -> DEVICE_ALREADY_USED
+ *  11. atomic insert + points award (unique constraints guard against races)
  *
  * @param {{
  *   getDb?: () => Promise<any>,
  *   now?: () => Date,
  *   getConfig?: () => ReturnType<typeof getQrConfig>,
- *   onAttendanceRecorded?: (tx: any, ctx: { attendance: any, userId: string, eventId: string }) => Promise<void>,
+ *   onAttendanceRecorded?: (tx: any, ctx: { attendance: any, userId: string, eventId: string, event?: any }) => Promise<any>,
  * }} [deps]
  */
 export function createQrScanService({
@@ -46,12 +79,16 @@ export function createQrScanService({
 } = {}) {
   return {
     /**
-     * @param {{ payload: string, userId: string | null | undefined }} input
+     * @param {{ payload: string, userId: string | null | undefined, deviceId?: string | null }} input
      */
-    async scan({ payload, userId }) {
+    async scan({ payload, userId, deviceId = null }) {
       if (!userId) throw qrError("UNAUTHENTICATED");
 
       const config = getConfig();
+      if (config.requireDeviceId && !deviceId) {
+        throw qrError("DEVICE_ID_REQUIRED");
+      }
+
       const currentTime = now();
 
       const verified = verifyCode({
@@ -70,6 +107,17 @@ export function createQrScanService({
 
       const db = await getDb();
 
+      if (db.user?.findUnique) {
+        const user = await db.user.findUnique({
+          where: { id: userId },
+          select: { id: true, isActive: true, deletedAt: true },
+        });
+        if (!user) throw qrError("UNAUTHENTICATED");
+        if (!user.isActive || user.deletedAt !== null) {
+          throw qrError("USER_INACTIVE");
+        }
+      }
+
       const session = await db.qrSession.findUnique({
         where: { id: verified.sessionId },
         select: {
@@ -79,6 +127,9 @@ export function createQrScanService({
           revokedAt: true,
           event: {
             select: {
+              id: true,
+              title: true,
+              points: true,
               status: true,
               startTime: true,
               endTime: true,
@@ -108,46 +159,87 @@ export function createQrScanService({
       if (currentTime < opensAt) throw qrError("ATTENDANCE_NOT_OPEN_YET");
       if (currentTime > closesAt) throw qrError("ATTENDANCE_CLOSED");
 
+      const deviceHash = deviceId
+        ? hashDeviceId(config.secret, deviceId)
+        : null;
+
+      if (deviceHash && db.attendance?.findFirst) {
+        const deviceUsed = await db.attendance.findFirst({
+          where: {
+            eventId: session.eventId,
+            deviceHash,
+            userId: { not: userId },
+          },
+          select: { id: true },
+        });
+        if (deviceUsed) throw qrError("DEVICE_ALREADY_USED");
+      }
+
       try {
-        const attendance = await db.$transaction(async (tx) => {
+        const result = await db.$transaction(async (tx) => {
           const created = await tx.attendance.create({
             data: {
               eventId: session.eventId,
               userId,
               qrSessionId: session.id,
+              ...(deviceHash ? { deviceHash } : {}),
             },
             select: { id: true, eventId: true, markedAt: true },
           });
 
+          let pointsAwarded = 0;
           if (onAttendanceRecorded) {
-            await onAttendanceRecorded(tx, {
+            const hookResult = await onAttendanceRecorded(tx, {
               attendance: created,
               userId,
               eventId: session.eventId,
+              event,
             });
+            if (hookResult && typeof hookResult.pointsAwarded === "number") {
+              pointsAwarded = hookResult.pointsAwarded;
+            }
           }
 
-          return created;
+          let totalPoints;
+          if (tx.pointsLedger?.aggregate) {
+            const sumResult = await tx.pointsLedger.aggregate({
+              where: { userId },
+              _sum: { amount: true },
+            });
+            totalPoints = sumResult._sum.amount ?? 0;
+          }
+
+          return { created, pointsAwarded, totalPoints };
         });
 
         return {
           serverTime: currentTime.toISOString(),
           attendance: {
-            id: attendance.id,
-            eventId: attendance.eventId,
-            markedAt: attendance.markedAt.toISOString(),
+            id: result.created.id,
+            eventId: result.created.eventId,
+            markedAt: result.created.markedAt.toISOString(),
           },
+          pointsAwarded: result.pointsAwarded,
+          ...(result.totalPoints !== undefined
+            ? { totalPoints: result.totalPoints }
+            : {}),
         };
       } catch (err) {
-        // Two scans raced past the check above; the database unique constraint
-        // on (event_id, user_id) decided. Prisma reports it as P2002.
-        if (err && err.code === "P2002") throw qrError("ALREADY_MARKED");
+        if (err && err.code === "P2002") {
+          throw await resolveUniqueConflictError(db, err, {
+            eventId: session.eventId,
+            userId,
+            deviceHash,
+          });
+        }
         throw err;
       }
     },
   };
 }
 
-const defaultQrScanService = createQrScanService();
+const defaultQrScanService = createQrScanService({
+  onAttendanceRecorded: awardAttendancePoints,
+});
 
 export const scan = (...args) => defaultQrScanService.scan(...args);
