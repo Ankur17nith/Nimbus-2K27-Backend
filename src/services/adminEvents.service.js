@@ -1,0 +1,362 @@
+import { HttpError } from "../utils/httpError.js";
+import { canManageEvent } from "./qr.service.js";
+
+async function defaultGetDb() {
+  const mod = await import("../lib/prisma.js");
+  return mod.prisma;
+}
+
+function formatAdminEvent(event) {
+  return {
+    id: event.id,
+    title: event.title,
+    type: event.type ?? null,
+    description: event.description ?? null,
+    venue: event.venue ?? null,
+    startTime: event.startTime.toISOString(),
+    endTime: event.endTime.toISOString(),
+    attendanceOpensAt: event.attendanceOpensAt
+      ? event.attendanceOpensAt.toISOString()
+      : null,
+    attendanceClosesAt: event.attendanceClosesAt
+      ? event.attendanceClosesAt.toISOString()
+      : null,
+    points: event.points ?? 0,
+    status: event.status.toLowerCase(),
+    clubId: event.clubId ?? null,
+    createdById: event.createdById,
+    publishedAt: event.publishedAt ? event.publishedAt.toISOString() : null,
+    cancelledAt: event.cancelledAt ? event.cancelledAt.toISOString() : null,
+    createdAt: event.createdAt ? event.createdAt.toISOString() : null,
+    updatedAt: event.updatedAt ? event.updatedAt.toISOString() : null,
+  };
+}
+
+const ADMIN_EVENT_SELECT = {
+  id: true,
+  title: true,
+  type: true,
+  description: true,
+  venue: true,
+  startTime: true,
+  endTime: true,
+  attendanceOpensAt: true,
+  attendanceClosesAt: true,
+  points: true,
+  status: true,
+  clubId: true,
+  createdById: true,
+  publishedAt: true,
+  cancelledAt: true,
+  createdAt: true,
+  updatedAt: true,
+};
+
+/**
+ * Member 6 — Admin & Organizer Event Management Service.
+ * Events are never deleted; cancellation sets status = CANCELLED and revokes live QR sessions.
+ *
+ * @param {{ getDb?: () => Promise<any>, now?: () => Date }} [deps]
+ */
+export function createAdminEventsService({
+  getDb = defaultGetDb,
+  now = () => new Date(),
+} = {}) {
+  function requireOrganizerOrAdmin(actor) {
+    if (!actor?.id) throw new HttpError(401, "Authentication required");
+    const role = String(actor.role ?? "").toUpperCase();
+    if (role !== "ADMIN" && role !== "ORGANIZER") {
+      throw new HttpError(403, "Only organizers or admins can manage events");
+    }
+    return role;
+  }
+
+  async function loadEventAndAuthorize(db, eventId, actor) {
+    if (!actor?.id) throw new HttpError(401, "Authentication required");
+
+    const event = await db.event.findUnique({
+      where: { id: eventId },
+      select: {
+        ...ADMIN_EVENT_SELECT,
+        organizers: {
+          where: { userId: actor.id },
+          take: 1,
+          select: { userId: true },
+        },
+      },
+    });
+
+    if (!event) throw new HttpError(404, "Event not found");
+    if (!canManageEvent(actor, event)) {
+      throw new HttpError(403, "You are not allowed to manage this event");
+    }
+    return event;
+  }
+
+  return {
+    /**
+     * Lists events that the organizer/admin can manage (including DRAFTs).
+     * @param {{ id: string, role?: string }} actor
+     */
+    async listManageableEvents(actor) {
+      const role = requireOrganizerOrAdmin(actor);
+      const db = await getDb();
+
+      const where =
+        role === "ADMIN"
+          ? {}
+          : {
+              OR: [
+                { createdById: actor.id },
+                { organizers: { some: { userId: actor.id } } },
+              ],
+            };
+
+      const rows = await db.event.findMany({
+        where,
+        orderBy: [{ startTime: "asc" }, { id: "asc" }],
+        select: ADMIN_EVENT_SELECT,
+      });
+
+      return {
+        serverTime: now().toISOString(),
+        items: rows.map(formatAdminEvent),
+      };
+    },
+
+    /**
+     * Creates a new event in DRAFT status.
+     * @param {ReturnType<import("../validators/adminEvents.validator.js").validateCreateEventBody>} input
+     * @param {{ id: string, role?: string }} actor
+     */
+    async createEvent(input, actor) {
+      requireOrganizerOrAdmin(actor);
+      const db = await getDb();
+
+      if (input.clubId) {
+        const club = await db.club.findUnique({
+          where: { id: input.clubId },
+          select: { id: true, isActive: true, deletedAt: true },
+        });
+        if (!club || !club.isActive || club.deletedAt !== null) {
+          throw new HttpError(404, "Club not found");
+        }
+      }
+
+      const created = await db.event.create({
+        data: {
+          ...input,
+          status: "DRAFT",
+          createdById: actor.id,
+        },
+        select: ADMIN_EVENT_SELECT,
+      });
+
+      return { event: formatAdminEvent(created) };
+    },
+
+    /**
+     * Updates an event's fields (refuses cancelled events; validates time windows).
+     * @param {string} eventId
+     * @param {ReturnType<import("../validators/adminEvents.validator.js").validateUpdateEventBody>} updates
+     * @param {{ id: string, role?: string }} actor
+     */
+    async updateEvent(eventId, updates, actor) {
+      const db = await getDb();
+      const existing = await loadEventAndAuthorize(db, eventId, actor);
+
+      if (existing.status === "CANCELLED") {
+        throw new HttpError(409, "Cannot edit a cancelled event");
+      }
+
+      const effectiveStart = updates.startTime ?? existing.startTime;
+      const effectiveEnd = updates.endTime ?? existing.endTime;
+      if (effectiveEnd <= effectiveStart) {
+        throw new HttpError(400, "'endTime' must be after 'startTime'");
+      }
+
+      const effectiveOpens =
+        "attendanceOpensAt" in updates
+          ? updates.attendanceOpensAt
+          : existing.attendanceOpensAt;
+      const effectiveCloses =
+        "attendanceClosesAt" in updates
+          ? updates.attendanceClosesAt
+          : existing.attendanceClosesAt;
+
+      if (effectiveOpens && effectiveCloses && effectiveCloses < effectiveOpens) {
+        throw new HttpError(
+          400,
+          "'attendanceClosesAt' must be on or after 'attendanceOpensAt'"
+        );
+      }
+
+      if (updates.clubId) {
+        const club = await db.club.findUnique({
+          where: { id: updates.clubId },
+          select: { id: true, isActive: true, deletedAt: true },
+        });
+        if (!club || !club.isActive || club.deletedAt !== null) {
+          throw new HttpError(404, "Club not found");
+        }
+      }
+
+      const updated = await db.event.update({
+        where: { id: eventId },
+        data: updates,
+        select: ADMIN_EVENT_SELECT,
+      });
+
+      return { event: formatAdminEvent(updated) };
+    },
+
+    /**
+     * Publishes a DRAFT event. Idempotent if already PUBLISHED; refuses CANCELLED.
+     * @param {string} eventId
+     * @param {{ id: string, role?: string }} actor
+     */
+    async publishEvent(eventId, actor) {
+      const db = await getDb();
+      const existing = await loadEventAndAuthorize(db, eventId, actor);
+
+      if (existing.status === "CANCELLED") {
+        throw new HttpError(409, "Cannot publish a cancelled event");
+      }
+
+      if (existing.status === "PUBLISHED") {
+        return { event: formatAdminEvent(existing) };
+      }
+
+      const currentTime = now();
+      const published = await db.event.update({
+        where: { id: eventId },
+        data: {
+          status: "PUBLISHED",
+          publishedAt: existing.publishedAt ?? currentTime,
+        },
+        select: ADMIN_EVENT_SELECT,
+      });
+
+      return { event: formatAdminEvent(published) };
+    },
+
+    /**
+     * Cancels an event and revokes any active QR sessions atomically.
+     * @param {string} eventId
+     * @param {{ id: string, role?: string }} actor
+     */
+    async cancelEvent(eventId, actor) {
+      const db = await getDb();
+      const existing = await loadEventAndAuthorize(db, eventId, actor);
+
+      if (existing.status === "CANCELLED") {
+        return { event: formatAdminEvent(existing) };
+      }
+
+      const currentTime = now();
+      const cancelled = await db.$transaction(async (tx) => {
+        if (tx.qrSession?.updateMany) {
+          await tx.qrSession.updateMany({
+            where: { eventId, revokedAt: null },
+            data: { revokedAt: currentTime, revokedById: actor.id },
+          });
+        }
+
+        return tx.event.update({
+          where: { id: eventId },
+          data: {
+            status: "CANCELLED",
+            cancelledAt: currentTime,
+          },
+          select: ADMIN_EVENT_SELECT,
+        });
+      });
+
+      return { event: formatAdminEvent(cancelled) };
+    },
+
+    /**
+     * Assigns an organizer to an event.
+     * @param {string} eventId
+     * @param {string} targetUserId
+     * @param {{ id: string, role?: string }} actor
+     */
+    async assignOrganizer(eventId, targetUserId, actor) {
+      const db = await getDb();
+      await loadEventAndAuthorize(db, eventId, actor);
+
+      const targetUser = await db.user.findUnique({
+        where: { id: targetUserId },
+        select: { id: true, name: true, email: true, role: true, isActive: true, deletedAt: true },
+      });
+
+      if (!targetUser || !targetUser.isActive || targetUser.deletedAt !== null) {
+        throw new HttpError(404, "Target user not found or inactive");
+      }
+
+      const link = await db.eventOrganizer.upsert({
+        where: { eventId_userId: { eventId, userId: targetUserId } },
+        update: {},
+        create: {
+          eventId,
+          userId: targetUserId,
+          assignedById: actor.id,
+        },
+        select: { eventId: true, userId: true, assignedById: true, createdAt: true },
+      });
+
+      return {
+        organizer: {
+          eventId: link.eventId,
+          userId: link.userId,
+          assignedById: link.assignedById,
+          createdAt: link.createdAt.toISOString(),
+          user: {
+            id: targetUser.id,
+            name: targetUser.name,
+            email: targetUser.email,
+            role: targetUser.role,
+          },
+        },
+      };
+    },
+
+    /**
+     * Removes an assigned organizer from an event.
+     * @param {string} eventId
+     * @param {string} targetUserId
+     * @param {{ id: string, role?: string }} actor
+     */
+    async removeOrganizer(eventId, targetUserId, actor) {
+      const db = await getDb();
+      await loadEventAndAuthorize(db, eventId, actor);
+
+      const deleted = await db.eventOrganizer.deleteMany({
+        where: { eventId, userId: targetUserId },
+      });
+
+      if (deleted.count === 0) {
+        throw new HttpError(404, "Organizer assignment not found");
+      }
+
+      return { removed: true, eventId, userId: targetUserId };
+    },
+  };
+}
+
+const defaultAdminEventsService = createAdminEventsService();
+
+export const listManageableEvents = (...args) =>
+  defaultAdminEventsService.listManageableEvents(...args);
+export const createEvent = (...args) =>
+  defaultAdminEventsService.createEvent(...args);
+export const updateEvent = (...args) =>
+  defaultAdminEventsService.updateEvent(...args);
+export const publishEvent = (...args) =>
+  defaultAdminEventsService.publishEvent(...args);
+export const cancelEvent = (...args) =>
+  defaultAdminEventsService.cancelEvent(...args);
+export const assignOrganizer = (...args) =>
+  defaultAdminEventsService.assignOrganizer(...args);
+export const removeOrganizer = (...args) =>
+  defaultAdminEventsService.removeOrganizer(...args);

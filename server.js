@@ -10,6 +10,7 @@ import eventsRoutes from "./src/routes/events.routes.js";
 import qrRoutes from "./src/routes/qr.routes.js";
 import profileRoutes from "./src/modules/profile/profile.routes.js";
 import leaderboardRoutes from "./src/routes/leaderboard.routes.js";
+import pointsRoutes from "./src/routes/points.routes.js";
 import { getAuthConfig } from "./src/config/auth.config.js";
 import { getQrConfig } from "./src/config/qr.config.js";
 import notFound from "./src/middleware/notFound.middleware.js";
@@ -33,6 +34,7 @@ app.use("/api/v1/events", eventsRoutes);
 app.use("/api/v1", qrRoutes);
 app.use("/api/v1/profile", profileRoutes);
 app.use("/api/v1/leaderboards", leaderboardRoutes);
+app.use("/api/v1/points", pointsRoutes);
 
 app.use(notFound);
 
