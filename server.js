@@ -13,6 +13,11 @@ import leaderboardRoutes from "./src/routes/leaderboard.routes.js";
 import pointsRoutes from "./src/routes/points.routes.js";
 import { getAuthConfig } from "./src/config/auth.config.js";
 import { getQrConfig } from "./src/config/qr.config.js";
+import {
+    createCorsMiddleware,
+    requestLogger,
+    securityHeaders,
+} from "./src/middleware/security.middleware.js";
 import notFound from "./src/middleware/notFound.middleware.js";
 import errorHandler from "./src/middleware/error.middleware.js";
 
@@ -24,6 +29,14 @@ const PORT = process.env.PORT || 3000;
 getQrConfig();
 getAuthConfig();
 
+app.disable("x-powered-by");
+if (process.env.TRUST_PROXY === "true" || process.env.TRUST_PROXY === "1") {
+    app.set("trust proxy", 1);
+}
+
+app.use(securityHeaders);
+app.use(createCorsMiddleware());
+app.use(requestLogger);
 app.use(express.json());
 
 app.use("/api/v1/health", healthRoutes);

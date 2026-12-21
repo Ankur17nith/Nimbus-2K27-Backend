@@ -107,10 +107,16 @@ export function createRateLimiter({
   };
 }
 
+function readPositiveLimit(raw, fallback) {
+  if (raw === undefined || raw === "") return fallback;
+  const parsed = Number(raw.trim());
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
+}
+
 /** Per-user scan throttle: prevents rapid scan spam from one account. */
 export const scanUserRateLimiter = createRateLimiter({
   windowMs: 60_000,
-  max: 10,
+  max: readPositiveLimit(process.env.SCAN_USER_RATE_LIMIT, 10),
   keyGenerator: (req) =>
     req.user?.id ? `scan:user:${req.user.id}` : `scan:ip:${getClientIp(req)}`,
   message: "Too many scan attempts from this account. Please wait a minute.",
@@ -119,7 +125,7 @@ export const scanUserRateLimiter = createRateLimiter({
 /** Per-IP scan throttle: guards against multiple accounts scanning from one device/network. */
 export const scanIpRateLimiter = createRateLimiter({
   windowMs: 60_000,
-  max: 15,
+  max: readPositiveLimit(process.env.SCAN_IP_RATE_LIMIT, 15),
   keyGenerator: (req) => `scan:ip:${getClientIp(req)}`,
   message: "Too many scan attempts from this network or device. Please wait a minute.",
 });
