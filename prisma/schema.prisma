@@ -207,10 +207,10 @@ model Event {
 
   club      Club?            @relation(fields: [clubId], references: [id], onDelete: SetNull)
   createdBy User             @relation("EventCreator", fields: [createdById], references: [id], onDelete: Restrict)
-  organizers  EventOrganizer[]
-  qrSessions  QrSession[]
-  attendances Attendance[]
-  points      PointsLedger[]
+  organizers    EventOrganizer[]
+  qrSessions    QrSession[]
+  attendances   Attendance[]
+  pointsLedger  PointsLedger[]
 
   @@index([status, startTime, id]) // issue 3: (status, start_time) + id for stable cursor paging
   @@index([createdById])
