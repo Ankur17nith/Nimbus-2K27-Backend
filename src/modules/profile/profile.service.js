@@ -1,0 +1,189 @@
+import { prisma } from "../../lib/prisma.js";
+import {
+    getAttendanceHistoryForUser,
+    getTotalPointsForUser,
+} from "./profile.adapters.js";
+import { AppError } from "./profile.validation.js";
+
+/**
+ * Default membership visibility rule for the Profile screen:
+ *   - Include ACTIVE and PENDING memberships.
+ *   - Exclude INACTIVE memberships and clubs that are inactive or soft-deleted.
+ */
+export const PROFILE_VISIBLE_MEMBERSHIP_STATUSES = ["ACTIVE", "PENDING"];
+
+const USER_PROFILE_SELECT = {
+    id: true,
+    name: true,
+    email: true,
+    emailVerified: true,
+    pictureUrl: true,
+    role: true,
+    isActive: true,
+    deletedAt: true,
+    studentProfile: {
+        select: {
+            rollNumber: true,
+            department: true,
+            yearOfStudy: true,
+            verificationStatus: true,
+            createdAt: true,
+            updatedAt: true,
+        },
+    },
+};
+
+const STUDENT_PROFILE_SELECT = {
+    rollNumber: true,
+    department: true,
+    yearOfStudy: true,
+    verificationStatus: true,
+    createdAt: true,
+    updatedAt: true,
+};
+
+async function getActiveUserOrThrow(userId, client = prisma) {
+    const user = await client.user.findUnique({
+        where: { id: userId },
+        select: USER_PROFILE_SELECT,
+    });
+
+    if (!user) {
+        throw new AppError(401, "Authenticated user not found");
+    }
+
+    if (!user.isActive || user.deletedAt !== null) {
+        throw new AppError(403, "User account is inactive or deleted");
+    }
+
+    return user;
+}
+
+function formatProfile(user) {
+    const sp = user.studentProfile ?? null;
+
+    return {
+        id: user.id,
+        name: user.name,
+        email: user.email,
+        emailVerified: user.emailVerified,
+        pictureUrl: user.pictureUrl,
+        role: user.role,
+        studentProfile: sp
+            ? {
+                  rollNumber: sp.rollNumber,
+                  department: sp.department,
+                  yearOfStudy: sp.yearOfStudy,
+                  verificationStatus: sp.verificationStatus,
+                  createdAt: sp.createdAt,
+                  updatedAt: sp.updatedAt,
+              }
+            : null,
+        isProfileComplete: Boolean(
+            sp &&
+                sp.rollNumber &&
+                sp.department &&
+                sp.yearOfStudy !== null
+        ),
+    };
+}
+
+async function queryVisibleMemberships(userId, client = prisma) {
+    const rows = await client.clubMembership.findMany({
+        where: {
+            userId,
+            status: { in: PROFILE_VISIBLE_MEMBERSHIP_STATUSES },
+            club: {
+                isActive: true,
+                deletedAt: null,
+            },
+        },
+        orderBy: [{ joinedAt: "desc" }, { id: "asc" }],
+        select: {
+            id: true,
+            status: true,
+            memberRole: true,
+            joinedAt: true,
+            club: {
+                select: {
+                    id: true,
+                    name: true,
+                    description: true,
+                    logoUrl: true,
+                },
+            },
+        },
+    });
+
+    return rows.map((row) => ({
+        id: row.id,
+        status: row.status,
+        memberRole: row.memberRole,
+        joinedAt: row.joinedAt,
+        club: row.club,
+    }));
+}
+
+export async function getMyProfile(userId, { limit, cursor } = {}) {
+    const user = await getActiveUserOrThrow(userId);
+
+    const [memberships, totalPoints, attendance] = await Promise.all([
+        queryVisibleMemberships(userId),
+        getTotalPointsForUser(userId),
+        getAttendanceHistoryForUser(userId, { limit, cursor }),
+    ]);
+
+    return {
+        ...formatProfile(user),
+        memberships,
+        totalPoints,
+        attendance,
+    };
+}
+
+export async function updateMyProfile(userId, data) {
+    try {
+        const result = await prisma.$transaction(async (tx) => {
+            const user = await getActiveUserOrThrow(userId, tx);
+
+            // TODO (Core team): Confirm whether edits should be blocked or reset
+            // verificationStatus to PENDING once a student is VERIFIED.
+            // Currently, verificationStatus is never writable from the client
+            // and remains unchanged on update (defaults to UNVERIFIED on create).
+            const studentProfile = await tx.studentProfile.upsert({
+                where: { userId },
+                create: {
+                    userId,
+                    ...data,
+                },
+                update: {
+                    ...data,
+                },
+                select: STUDENT_PROFILE_SELECT,
+            });
+
+            return {
+                ...user,
+                studentProfile,
+            };
+        });
+
+        return formatProfile(result);
+    } catch (err) {
+        if (err?.code === "P2002") {
+            throw new AppError(409, "Roll number is already in use", [
+                {
+                    field: "rollNumber",
+                    message: "This roll number is already registered to another student",
+                },
+            ]);
+        }
+
+        throw err;
+    }
+}
+
+export async function getMyMemberships(userId) {
+    await getActiveUserOrThrow(userId);
+    return queryVisibleMemberships(userId);
+}
