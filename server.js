@@ -5,10 +5,12 @@ import { fileURLToPath } from "node:url";
 import express from "express";
 
 import healthRoutes from "./src/routes/health.routes.js";
+import authRoutes from "./src/routes/auth.routes.js";
 import eventsRoutes from "./src/routes/events.routes.js";
 import qrRoutes from "./src/routes/qr.routes.js";
 import profileRoutes from "./src/modules/profile/profile.routes.js";
 import leaderboardRoutes from "./src/routes/leaderboard.routes.js";
+import { getAuthConfig } from "./src/config/auth.config.js";
 import { getQrConfig } from "./src/config/qr.config.js";
 import notFound from "./src/middleware/notFound.middleware.js";
 import errorHandler from "./src/middleware/error.middleware.js";
@@ -17,12 +19,14 @@ const app = express();
 
 const PORT = process.env.PORT || 3000;
 
-// Fail fast at boot if QR_SIGNING_SECRET (or the rotation settings) are invalid.
+// Fail fast at boot if QR_SIGNING_SECRET or production auth config are invalid.
 getQrConfig();
+getAuthConfig();
 
 app.use(express.json());
 
 app.use("/api/v1/health", healthRoutes);
+app.use("/api/v1/auth", authRoutes);
 app.use("/api/v1/events", eventsRoutes);
 // Mounted after the events router; it adds /events/:eventId/qr-sessions,
 // /qr-sessions/... and /attendance/scan under /api/v1.
