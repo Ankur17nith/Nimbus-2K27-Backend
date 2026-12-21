@@ -252,7 +252,7 @@ Members 7 and 8 have not built their services yet, so `profile.adapters.js` expo
    ```
 4. Run tests:
    ```bash
-   npm test
+   npm run test:profile
    ```
 5. Manual curl smoke check (development only, requires a valid user UUID in your dev DB):
    ```bash
