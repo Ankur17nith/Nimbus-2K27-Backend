@@ -15,6 +15,7 @@ const errorHandler = (err, req, res, next) => {
 
     const payload = {
         success: false,
+        ...(err.statusCode && typeof err.code === "string" ? { code: err.code } : {}),
         message,
     };
 

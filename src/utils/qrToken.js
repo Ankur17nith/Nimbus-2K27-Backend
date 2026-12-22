@@ -54,6 +54,19 @@ export function fingerprintSessionKey(sessionKey) {
 }
 
 /**
+ * Hashes a client-reported device identifier using HMAC-SHA256 so raw device IDs
+ * are never stored in the database and cannot be reversed if leaked.
+ * @param {string} secret QR_SIGNING_SECRET
+ * @param {string} deviceId
+ * @returns {string} 64-char hex HMAC-SHA256
+ */
+export function hashDeviceId(secret, deviceId) {
+  return createHmac("sha256", secret)
+    .update(`device:${String(deviceId).trim()}`)
+    .digest("hex");
+}
+
+/**
  * Index of the rotation step that contains `nowMs`.
  * @param {number} nowMs
  * @param {number} rotationMs

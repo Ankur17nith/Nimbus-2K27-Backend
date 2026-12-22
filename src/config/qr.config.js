@@ -61,12 +61,24 @@ export function loadQrConfig(env = process.env) {
     throw new Error("QR_GRACE_SECONDS must not exceed QR_ROTATION_SECONDS");
   }
 
+  const rawRequireDevice = env.QR_REQUIRE_DEVICE_ID?.trim().toLowerCase();
+  if (
+    rawRequireDevice !== undefined &&
+    rawRequireDevice !== "" &&
+    rawRequireDevice !== "true" &&
+    rawRequireDevice !== "false"
+  ) {
+    throw new Error("QR_REQUIRE_DEVICE_ID must be true or false");
+  }
+  const requireDeviceId = rawRequireDevice === "true";
+
   return Object.freeze({
     secret,
     rotationSeconds,
     graceSeconds,
     rotationMs: rotationSeconds * 1000,
     graceMs: graceSeconds * 1000,
+    requireDeviceId,
   });
 }
 

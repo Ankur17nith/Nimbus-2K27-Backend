@@ -1,0 +1,772 @@
+openapi: 3.0.3
+info:
+  title: Nimbus 2K27 Backend API
+  version: 1.0.0
+  description: >
+    REST API for the Nimbus 2K27 Flutter app and presenter/admin workflows
+    (Google OAuth + JWT sessions, Profile, Events, Dynamic QR Attendance,
+    Points Ledger, and Students/Clubs Leaderboards).
+
+servers:
+  - url: http://localhost:3000/api/v1
+    description: Local development server
+
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+    DevUserId:
+      type: apiKey
+      in: header
+      name: x-dev-user-id
+      description: Development-only placeholder (disabled in production)
+
+  schemas:
+    ErrorResponse:
+      type: object
+      required: [success, message]
+      properties:
+        success:
+          type: boolean
+          example: false
+        code:
+          type: string
+          example: INVALID_QR
+        message:
+          type: string
+        errors:
+          type: array
+          items:
+            type: object
+            properties:
+              field:
+                type: string
+              message:
+                type: string
+
+    AuthUser:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        email:
+          type: string
+          format: email
+        emailVerified:
+          type: boolean
+        name:
+          type: string
+        pictureUrl:
+          type: string
+          nullable: true
+        role:
+          type: string
+          enum: [STUDENT, ORGANIZER, ADMIN]
+        lastLoginAt:
+          type: string
+          format: date-time
+          nullable: true
+
+    AuthSessionResponse:
+      type: object
+      properties:
+        tokenType:
+          type: string
+          example: Bearer
+        accessToken:
+          type: string
+        expiresIn:
+          type: integer
+          example: 900
+        expiresAt:
+          type: string
+          format: date-time
+        refreshToken:
+          type: string
+        refreshExpiresAt:
+          type: string
+          format: date-time
+        isNewUser:
+          type: boolean
+        user:
+          $ref: "#/components/schemas/AuthUser"
+
+paths:
+  /health:
+    get:
+      tags: [Health]
+      summary: Health check
+      responses:
+        "200":
+          description: Service healthy
+
+  /auth/google:
+    post:
+      tags: [Auth]
+      summary: Sign in with Google ID token
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [idToken]
+              properties:
+                idToken:
+                  type: string
+      responses:
+        "200":
+          description: Authenticated session
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    $ref: "#/components/schemas/AuthSessionResponse"
+        "401":
+          description: Invalid or expired Google token
+        "403":
+          description: Email unverified, disallowed domain, or inactive account
+
+  /auth/refresh:
+    post:
+      tags: [Auth]
+      summary: Rotate refresh token and issue new access token
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [refreshToken]
+              properties:
+                refreshToken:
+                  type: string
+      responses:
+        "200":
+          description: Rotated session tokens
+        "401":
+          description: Invalid, expired, or revoked refresh token
+
+  /auth/logout:
+    post:
+      tags: [Auth]
+      summary: Revoke a single refresh token
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [refreshToken]
+              properties:
+                refreshToken:
+                  type: string
+      responses:
+        "200":
+          description: Logged out
+
+  /auth/logout-all:
+    post:
+      tags: [Auth]
+      summary: Revoke all refresh tokens for current user
+      security:
+        - BearerAuth: []
+      responses:
+        "200":
+          description: All sessions revoked
+
+  /auth/me:
+    get:
+      tags: [Auth]
+      summary: Get current authenticated user identity
+      security:
+        - BearerAuth: []
+      responses:
+        "200":
+          description: Current user info
+
+  /profile/me:
+    get:
+      tags: [Profile]
+      summary: Get signed-in student's profile, memberships, points, and attendance history
+      security:
+        - BearerAuth: []
+      parameters:
+        - in: query
+          name: limit
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+        - in: query
+          name: cursor
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Student profile
+    patch:
+      tags: [Profile]
+      summary: Update academic profile fields (rollNumber, department, yearOfStudy)
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                rollNumber:
+                  type: string
+                department:
+                  type: string
+                yearOfStudy:
+                  type: integer
+                  minimum: 1
+                  maximum: 6
+      responses:
+        "200":
+          description: Updated profile
+        "409":
+          description: Roll number already in use
+
+  /profile/me/memberships:
+    get:
+      tags: [Profile]
+      summary: List signed-in user's club memberships
+      security:
+        - BearerAuth: []
+      responses:
+        "200":
+          description: Club memberships list
+
+  /events:
+    get:
+      tags: [Events]
+      summary: Student-visible chronological event timeline
+      parameters:
+        - in: query
+          name: status
+          schema:
+            type: string
+            enum: [all, upcoming, active, completed, cancelled]
+        - in: query
+          name: includeCancelled
+          schema:
+            type: boolean
+        - in: query
+          name: clubId
+          schema:
+            type: string
+            format: uuid
+        - in: query
+          name: type
+          schema:
+            type: string
+        - in: query
+          name: search
+          schema:
+            type: string
+        - in: query
+          name: sort
+          schema:
+            type: string
+            enum: [asc, desc]
+        - in: query
+          name: limit
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+        - in: query
+          name: cursor
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Paginated event list
+    post:
+      tags: [Admin Events]
+      summary: Create an event in DRAFT status (ORGANIZER / ADMIN)
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [title, startTime, endTime]
+              properties:
+                title:
+                  type: string
+                type:
+                  type: string
+                  nullable: true
+                description:
+                  type: string
+                  nullable: true
+                venue:
+                  type: string
+                  nullable: true
+                startTime:
+                  type: string
+                  format: date-time
+                endTime:
+                  type: string
+                  format: date-time
+                attendanceOpensAt:
+                  type: string
+                  format: date-time
+                  nullable: true
+                attendanceClosesAt:
+                  type: string
+                  format: date-time
+                  nullable: true
+                points:
+                  type: integer
+                  minimum: 0
+                clubId:
+                  type: string
+                  format: uuid
+                  nullable: true
+      responses:
+        "201":
+          description: Draft event created
+
+  /events/manage:
+    get:
+      tags: [Admin Events]
+      summary: List events manageable by the signed-in organizer/admin (includes DRAFTs)
+      security:
+        - BearerAuth: []
+      responses:
+        "200":
+          description: Manageable events
+
+  /events/{id}:
+    get:
+      tags: [Events]
+      summary: Get published/cancelled event details
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Event details
+        "404":
+          description: Event not found or draft
+    patch:
+      tags: [Admin Events]
+      summary: Update an event (ADMIN, creator, or assigned organizer)
+      security:
+        - BearerAuth: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        "200":
+          description: Updated event
+        "409":
+          description: Cannot edit a cancelled event
+
+  /events/{id}/publish:
+    post:
+      tags: [Admin Events]
+      summary: Publish a DRAFT event
+      security:
+        - BearerAuth: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Published event
+
+  /events/{id}/cancel:
+    post:
+      tags: [Admin Events]
+      summary: Cancel an event and revoke active QR sessions
+      security:
+        - BearerAuth: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Cancelled event
+
+  /events/{id}/organizers:
+    post:
+      tags: [Admin Events]
+      summary: Assign an organizer to an event
+      security:
+        - BearerAuth: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [userId]
+              properties:
+                userId:
+                  type: string
+                  format: uuid
+      responses:
+        "201":
+          description: Organizer assigned
+
+  /events/{id}/organizers/{userId}:
+    delete:
+      tags: [Admin Events]
+      summary: Remove an assigned organizer from an event
+      security:
+        - BearerAuth: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - in: path
+          name: userId
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Organizer removed
+
+  /events/{eventId}/qr-sessions:
+    post:
+      tags: [QR & Attendance]
+      summary: Start a dynamic QR attendance session for an event
+      security:
+        - BearerAuth: []
+      parameters:
+        - in: path
+          name: eventId
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "201":
+          description: Active session + initial QR code bundle + live count
+
+  /events/{eventId}/qr-sessions/active:
+    get:
+      tags: [QR & Attendance]
+      summary: Resume active QR session without revoking it
+      security:
+        - BearerAuth: []
+      parameters:
+        - in: path
+          name: eventId
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Active session state and code bundle
+
+  /qr-sessions/{sessionId}/code:
+    get:
+      tags: [QR & Attendance]
+      summary: Get current + next QR code and live attendance count for presenter screen
+      security:
+        - BearerAuth: []
+      parameters:
+        - in: path
+          name: sessionId
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Current and next rotating QR code + live counts
+        "410":
+          description: Session revoked or expired
+
+  /qr-sessions/{sessionId}/revoke:
+    post:
+      tags: [QR & Attendance]
+      summary: Stop/revoke a QR attendance session immediately
+      security:
+        - BearerAuth: []
+      parameters:
+        - in: path
+          name: sessionId
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Session revoked
+
+  /events/{eventId}/attendance/count:
+    get:
+      tags: [QR & Attendance]
+      summary: Live attendance count for presenter screen
+      security:
+        - BearerAuth: []
+      parameters:
+        - in: path
+          name: eventId
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Event and active-session attendance counts
+
+  /events/{eventId}/attendance:
+    get:
+      tags: [QR & Attendance]
+      summary: Admin/organizer view of attendees and points awarded
+      security:
+        - BearerAuth: []
+      parameters:
+        - in: path
+          name: eventId
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - in: query
+          name: limit
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+        - in: query
+          name: offset
+          schema:
+            type: integer
+            minimum: 0
+        - in: query
+          name: search
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Paginated attendees and points summary
+
+  /attendance/scan:
+    post:
+      tags: [QR & Attendance]
+      summary: Mark attendance by scanning an active dynamic QR code
+      security:
+        - BearerAuth: []
+      parameters:
+        - in: header
+          name: x-device-id
+          schema:
+            type: string
+          description: Optional (or required if QR_REQUIRE_DEVICE_ID=true) client device identifier
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [payload]
+              properties:
+                payload:
+                  type: string
+                  example: v1.aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.891234.AbCdEf...
+                deviceId:
+                  type: string
+                  example: android-device-uuid
+      responses:
+        "201":
+          description: Attendance recorded and event points credited
+        "400":
+          description: INVALID_QR or DEVICE_ID_REQUIRED
+        "409":
+          description: ALREADY_MARKED, DEVICE_ALREADY_USED, ATTENDANCE_CLOSED, EVENT_CANCELLED
+        "410":
+          description: QR_CODE_EXPIRED, QR_SESSION_REVOKED, QR_SESSION_EXPIRED
+        "429":
+          description: RATE_LIMITED
+
+  /points/me:
+    get:
+      tags: [Points]
+      summary: Get signed-in user's total points and ledger history
+      security:
+        - BearerAuth: []
+      parameters:
+        - in: query
+          name: limit
+          schema:
+            type: integer
+        - in: query
+          name: offset
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: User points balance and history
+
+  /points/clubs/{clubId}:
+    get:
+      tags: [Points]
+      summary: Get a club's total points and ledger history
+      parameters:
+        - in: path
+          name: clubId
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Club points balance and history
+
+  /points/awards:
+    post:
+      tags: [Points]
+      summary: Record a manual point award or correction (ADMIN / event ORGANIZER)
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [recipientType, recipientId, amount, note]
+              properties:
+                recipientType:
+                  type: string
+                  enum: [user, club]
+                recipientId:
+                  type: string
+                  format: uuid
+                amount:
+                  type: integer
+                reason:
+                  type: string
+                  enum: [MANUAL_AWARD, CORRECTION]
+                  default: MANUAL_AWARD
+                note:
+                  type: string
+                eventId:
+                  type: string
+                  format: uuid
+                  nullable: true
+                idempotencyKey:
+                  type: string
+                  nullable: true
+      responses:
+        "201":
+          description: Points awarded
+        "200":
+          description: Idempotent replay (already awarded)
+
+  /points/{entryId}/reverse:
+    post:
+      tags: [Points]
+      summary: Append a reversal entry for an existing points ledger entry (ADMIN only)
+      security:
+        - BearerAuth: []
+      parameters:
+        - in: path
+          name: entryId
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                note:
+                  type: string
+      responses:
+        "201":
+          description: Reversal entry created
+        "409":
+          description: Entry already reversed
+
+  /leaderboards/students:
+    get:
+      tags: [Leaderboards]
+      summary: Students leaderboard ranked by PointsLedger totals
+      parameters:
+        - in: query
+          name: limit
+          schema:
+            type: integer
+        - in: query
+          name: offset
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Ranked students list and optional myRank
+
+  /leaderboards/clubs:
+    get:
+      tags: [Leaderboards]
+      summary: Clubs leaderboard ranked by PointsLedger totals
+      parameters:
+        - in: query
+          name: limit
+          schema:
+            type: integer
+        - in: query
+          name: offset
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Ranked clubs list

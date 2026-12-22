@@ -2,6 +2,7 @@ import * as defaultQrService from "../services/qr.service.js";
 import * as defaultQrScanService from "../services/qrScan.service.js";
 import { QrError, qrError } from "../utils/qrError.js";
 import {
+  validateAttendanceListQuery,
   validateScanBody,
   validateUuidParam,
 } from "../validators/qr.validator.js";
@@ -16,7 +17,7 @@ import {
  * Anything else is passed to the shared error middleware untouched.
  *
  * @param {{
- *   qrService?: Pick<typeof defaultQrService, "startSession" | "getCurrentCode" | "revokeSession">,
+ *   qrService?: Pick<typeof defaultQrService, "startSession" | "getActiveSession" | "getCurrentCode" | "revokeSession" | "getEventAttendanceCount" | "getEventAttendees">,
  *   qrScanService?: Pick<typeof defaultQrScanService, "scan">,
  * }} [deps]
  */
@@ -68,8 +69,21 @@ export function createQrController({
     }),
 
     /**
+     * GET /api/v1/events/:eventId/qr-sessions/active
+     * Fetches the active QR session for the presenter without revoking it.
+     */
+    getActiveSession: handle(async (req, res) => {
+      const actor = requireUser(req);
+      const eventId = validateUuidParam(req.params?.eventId, "eventId");
+      const data = await qrService.getActiveSession(eventId, actor);
+
+      noStore(res);
+      res.status(200).json({ success: true, data });
+    }),
+
+    /**
      * GET /api/v1/qr-sessions/:sessionId/code
-     * The code the presenter screen should show now (plus the next one).
+     * The code the presenter screen should show now (plus the next one and live count).
      */
     getCode: handle(async (req, res) => {
       const actor = requireUser(req);
@@ -93,13 +107,45 @@ export function createQrController({
     }),
 
     /**
-     * POST /api/v1/attendance/scan   body: { "payload": "<scanned QR text>" }
+     * GET /api/v1/events/:eventId/attendance/count
+     * Live attendance count for the presenter screen.
+     */
+    getAttendanceCount: handle(async (req, res) => {
+      const actor = requireUser(req);
+      const eventId = validateUuidParam(req.params?.eventId, "eventId");
+      const data = await qrService.getEventAttendanceCount(eventId, actor);
+
+      noStore(res);
+      res.status(200).json({ success: true, data });
+    }),
+
+    /**
+     * GET /api/v1/events/:eventId/attendance
+     * Admin / organizer view of attendees and points awarded for an event.
+     */
+    getEventAttendees: handle(async (req, res) => {
+      const actor = requireUser(req);
+      const eventId = validateUuidParam(req.params?.eventId, "eventId");
+      const filters = validateAttendanceListQuery(req.query);
+      const data = await qrService.getEventAttendees(eventId, actor, filters);
+
+      res.status(200).json({ success: true, data });
+    }),
+
+    /**
+     * POST /api/v1/attendance/scan   body: { "payload": "<scanned QR text>", "deviceId"?: "..." }
      * Student identity comes from req.user, never from the body.
      */
     scan: handle(async (req, res) => {
       const user = requireUser(req);
-      const { payload } = validateScanBody(req.body);
-      const data = await qrScanService.scan({ payload, userId: user.id });
+      const headerDeviceId =
+        typeof req.get === "function" ? req.get("x-device-id") : undefined;
+      const { payload, deviceId } = validateScanBody(req.body, headerDeviceId);
+      const data = await qrScanService.scan({
+        payload,
+        userId: user.id,
+        ...(deviceId ? { deviceId } : {}),
+      });
 
       noStore(res);
       res.status(201).json({ success: true, data });
@@ -110,6 +156,9 @@ export function createQrController({
 const defaultController = createQrController();
 
 export const startSession = defaultController.startSession;
+export const getActiveSession = defaultController.getActiveSession;
 export const getCode = defaultController.getCode;
 export const revokeSession = defaultController.revokeSession;
+export const getAttendanceCount = defaultController.getAttendanceCount;
+export const getEventAttendees = defaultController.getEventAttendees;
 export const scan = defaultController.scan;

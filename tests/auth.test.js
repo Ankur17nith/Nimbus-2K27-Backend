@@ -1,0 +1,563 @@
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { createSign, generateKeyPairSync } from "node:crypto";
+
+import { loadAuthConfig } from "../src/config/auth.config.js";
+import {
+  generateRefreshToken,
+  hashRefreshToken,
+  signAccessToken,
+  verifyAccessToken,
+  verifyGoogleIdToken,
+} from "../src/utils/jwt.js";
+import { AuthError, createAuthService } from "../src/services/auth.service.js";
+import {
+  createOptionalAuth,
+  createRequireAuth,
+  requireRole,
+} from "../src/middleware/auth.middleware.js";
+import {
+  validateGoogleLoginBody,
+  validateRefreshTokenBody,
+} from "../src/validators/auth.validator.js";
+import { createAuthController } from "../src/controllers/auth.controller.js";
+import { HttpError } from "../src/utils/httpError.js";
+
+const JWT_SECRET = "auth-test-secret-auth-test-secret-1234";
+const CLIENT_ID = "1234567890-test.apps.googleusercontent.com";
+const T0 = Date.parse("2026-12-21T10:00:00.000Z");
+
+const CONFIG = loadAuthConfig({
+  NODE_ENV: "test",
+  JWT_ACCESS_SECRET: JWT_SECRET,
+  JWT_ACCESS_EXPIRES_SECONDS: "900",
+  JWT_REFRESH_EXPIRES_DAYS: "30",
+  GOOGLE_CLIENT_IDS: CLIENT_ID,
+});
+
+// Generate a real RSA keypair once for Google ID token RS256 signature tests.
+const { privateKey: GOOGLE_PRIV, publicKey: GOOGLE_PUB } = generateKeyPairSync(
+  "rsa",
+  { modulusLength: 2048 }
+);
+const GOOGLE_JWK = {
+  ...GOOGLE_PUB.export({ format: "jwk" }),
+  kid: "key-1",
+  alg: "RS256",
+  use: "sig",
+};
+
+function signFakeGoogleIdToken(claims, { kid = "key-1", priv = GOOGLE_PRIV } = {}) {
+  const headerSeg = Buffer.from(
+    JSON.stringify({ alg: "RS256", typ: "JWT", kid }),
+    "utf8"
+  ).toString("base64url");
+  const payloadSeg = Buffer.from(JSON.stringify(claims), "utf8").toString(
+    "base64url"
+  );
+  const input = `${headerSeg}.${payloadSeg}`;
+  const signer = createSign("RSA-SHA256");
+  signer.update(input);
+  signer.end();
+  const sigSeg = signer.sign(priv).toString("base64url");
+  return `${input}.${sigSeg}`;
+}
+
+function makeAuthDb() {
+  let seq = 1;
+  const users = [];
+  const refreshTokens = [];
+
+  const db = {
+    _store: { users, refreshTokens },
+    user: {
+      async findUnique({ where }) {
+        if (where.id !== undefined) {
+          return users.find((u) => u.id === where.id) ?? null;
+        }
+        if (where.googleSub !== undefined) {
+          return users.find((u) => u.googleSub === where.googleSub) ?? null;
+        }
+        if (where.email !== undefined) {
+          return users.find((u) => u.email === where.email) ?? null;
+        }
+        return null;
+      },
+      async create({ data }) {
+        const row = {
+          id: `00000000-0000-4000-8000-${String(seq++).padStart(12, "0")}`,
+          deletedAt: null,
+          ...data,
+        };
+        users.push(row);
+        return { ...row };
+      },
+      async update({ where, data }) {
+        const user = users.find((u) => u.id === where.id);
+        Object.assign(user, data);
+        return { ...user };
+      },
+    },
+    refreshToken: {
+      async findUnique({ where, select }) {
+        const row =
+          refreshTokens.find((t) => t.tokenHash === where.tokenHash) ?? null;
+        if (!row) return null;
+        const out = { ...row };
+        if (select?.user) {
+          out.user = users.find((u) => u.id === row.userId) ?? null;
+        }
+        return out;
+      },
+      async create({ data }) {
+        const row = {
+          id: `rt-${refreshTokens.length + 1}`,
+          revokedAt: null,
+          ...data,
+        };
+        refreshTokens.push(row);
+        return { ...row };
+      },
+      async updateMany({ where, data }) {
+        let count = 0;
+        for (const t of refreshTokens) {
+          if (where.id !== undefined && t.id !== where.id) continue;
+          if (where.userId !== undefined && t.userId !== where.userId) continue;
+          if (where.tokenHash !== undefined && t.tokenHash !== where.tokenHash)
+            continue;
+          if (where.revokedAt === null && t.revokedAt !== null) continue;
+          Object.assign(t, data);
+          count += 1;
+        }
+        return { count };
+      },
+    },
+    async $transaction(fn) {
+      return fn(db);
+    },
+  };
+
+  return db;
+}
+
+describe("auth.config", () => {
+  it("uses dev fallback when JWT_ACCESS_SECRET is unset outside production", () => {
+    const cfg = loadAuthConfig({ NODE_ENV: "development" });
+    assert.ok(cfg.accessSecret.length >= 32);
+    assert.equal(cfg.accessExpiresSeconds, 900);
+    assert.equal(cfg.refreshExpiresDays, 30);
+  });
+
+  it("requires strong JWT_ACCESS_SECRET in production", () => {
+    assert.throws(
+      () => loadAuthConfig({ NODE_ENV: "production" }),
+      /JWT_ACCESS_SECRET/
+    );
+    assert.throws(
+      () => loadAuthConfig({ NODE_ENV: "production", JWT_ACCESS_SECRET: "short" }),
+      /JWT_ACCESS_SECRET/
+    );
+  });
+
+  it("parses comma-separated GOOGLE_CLIENT_IDS and ALLOWED_EMAIL_DOMAINS", () => {
+    const cfg = loadAuthConfig({
+      NODE_ENV: "production",
+      JWT_ACCESS_SECRET: JWT_SECRET,
+      GOOGLE_CLIENT_IDS: " id1 , id2 ",
+      ALLOWED_EMAIL_DOMAINS: " NITH.AC.IN , gmail.com ",
+    });
+    assert.deepEqual(cfg.googleClientIds, ["id1", "id2"]);
+    assert.deepEqual(cfg.allowedEmailDomains, ["nith.ac.in", "gmail.com"]);
+  });
+});
+
+describe("jwt & Google ID token verification", () => {
+  it("signs and verifies access tokens and rejects expired or tampered tokens", () => {
+    const issued = signAccessToken({
+      sub: "11111111-1111-4111-8111-111111111111",
+      role: "STUDENT",
+      secret: JWT_SECRET,
+      expiresInSeconds: 60,
+      nowMs: T0,
+    });
+
+    const ok = verifyAccessToken(issued.token, {
+      secret: JWT_SECRET,
+      nowMs: T0 + 59_000,
+    });
+    assert.equal(ok.ok, true);
+    assert.equal(ok.payload.sub, "11111111-1111-4111-8111-111111111111");
+    assert.equal(ok.payload.role, "STUDENT");
+
+    const expired = verifyAccessToken(issued.token, {
+      secret: JWT_SECRET,
+      nowMs: T0 + 60_000,
+    });
+    assert.equal(expired.ok, false);
+    assert.equal(expired.reason, "EXPIRED");
+
+    const wrongSecret = verifyAccessToken(issued.token, {
+      secret: "other-secret-other-secret-other-secret-1234",
+      nowMs: T0,
+    });
+    assert.equal(wrongSecret.reason, "BAD_SIGNATURE");
+  });
+
+  it("verifies valid Google ID tokens and rejects expired, wrong-aud, wrong-iss, unverified, and bad-sig tokens", async () => {
+    const nowSec = Math.floor(T0 / 1000);
+    const baseClaims = {
+      iss: "https://accounts.google.com",
+      aud: CLIENT_ID,
+      sub: "google-sub-123",
+      email: "Student@NITH.AC.IN",
+      email_verified: true,
+      name: "Akhil",
+      picture: "https://example.com/p.png",
+      iat: nowSec,
+      exp: nowSec + 3600,
+    };
+
+    let forceRefreshed = false;
+    const getJwks = async ({ forceRefresh } = {}) => {
+      if (forceRefresh) forceRefreshed = true;
+      return [GOOGLE_JWK];
+    };
+
+    const valid = await verifyGoogleIdToken(signFakeGoogleIdToken(baseClaims), {
+      clientIds: [CLIENT_ID],
+      allowedEmailDomains: ["nith.ac.in"],
+      getJwks,
+      nowMs: T0,
+    });
+    assert.equal(valid.ok, true);
+    assert.equal(valid.claims.googleSub, "google-sub-123");
+    assert.equal(valid.claims.email, "student@nith.ac.in");
+
+    const expired = await verifyGoogleIdToken(
+      signFakeGoogleIdToken({ ...baseClaims, exp: nowSec - 1 }),
+      { clientIds: [CLIENT_ID], getJwks, nowMs: T0 }
+    );
+    assert.equal(expired.reason, "EXPIRED");
+
+    const wrongAud = await verifyGoogleIdToken(
+      signFakeGoogleIdToken({ ...baseClaims, aud: "wrong-client-id" }),
+      { clientIds: [CLIENT_ID], getJwks, nowMs: T0 }
+    );
+    assert.equal(wrongAud.reason, "INVALID_AUDIENCE");
+
+    const wrongIss = await verifyGoogleIdToken(
+      signFakeGoogleIdToken({ ...baseClaims, iss: "https://evil.example.com" }),
+      { clientIds: [CLIENT_ID], getJwks, nowMs: T0 }
+    );
+    assert.equal(wrongIss.reason, "INVALID_ISSUER");
+
+    const unverified = await verifyGoogleIdToken(
+      signFakeGoogleIdToken({ ...baseClaims, email_verified: false }),
+      { clientIds: [CLIENT_ID], getJwks, nowMs: T0 }
+    );
+    assert.equal(unverified.reason, "EMAIL_NOT_VERIFIED");
+
+    const wrongDomain = await verifyGoogleIdToken(
+      signFakeGoogleIdToken({ ...baseClaims, email: "someone@gmail.com" }),
+      {
+        clientIds: [CLIENT_ID],
+        allowedEmailDomains: ["nith.ac.in"],
+        getJwks,
+        nowMs: T0,
+      }
+    );
+    assert.equal(wrongDomain.reason, "DISALLOWED_DOMAIN");
+
+    const unknownKid = await verifyGoogleIdToken(
+      signFakeGoogleIdToken(baseClaims, { kid: "rotated-kid" }),
+      { clientIds: [CLIENT_ID], getJwks, nowMs: T0 }
+    );
+    assert.equal(forceRefreshed, true);
+    assert.equal(unknownKid.reason, "BAD_SIGNATURE");
+
+    const otherKey = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    const badSig = await verifyGoogleIdToken(
+      signFakeGoogleIdToken(baseClaims, { priv: otherKey.privateKey }),
+      { clientIds: [CLIENT_ID], getJwks, nowMs: T0 }
+    );
+    assert.equal(badSig.reason, "BAD_SIGNATURE");
+  });
+
+  it("generates opaque refresh tokens and hashes them deterministically", () => {
+    const rt = generateRefreshToken();
+    assert.ok(rt.token.startsWith("rt_"));
+    assert.equal(rt.tokenHash, hashRefreshToken(rt.token));
+    assert.match(rt.tokenHash, /^[0-9a-f]{64}$/);
+  });
+});
+
+describe("auth.service: login, refresh rotation, reuse detection, and logout", () => {
+  it("creates a new STUDENT on first Google sign-in and updates returning user by googleSub", async () => {
+    const db = makeAuthDb();
+    let clockMs = T0;
+    const service = createAuthService({
+      getDb: async () => db,
+      now: () => new Date(clockMs),
+      getConfig: () => CONFIG,
+      verifyGoogleToken: async (idToken) => ({
+        ok: true,
+        claims: {
+          googleSub: "sub-001",
+          email: idToken === "t2" ? "newemail@nith.ac.in" : "a@nith.ac.in",
+          emailVerified: true,
+          name: idToken === "t2" ? "Akhil Updated" : "Akhil",
+          pictureUrl: null,
+        },
+      }),
+    });
+
+    const first = await service.loginWithGoogle({ idToken: "t1", userAgent: "Flutter" });
+    assert.equal(first.isNewUser, true);
+    assert.equal(first.user.role, "STUDENT");
+    assert.equal(db._store.users.length, 1);
+    assert.equal(db._store.refreshTokens.length, 1);
+    assert.notEqual(db._store.refreshTokens[0].tokenHash, first.refreshToken);
+
+    clockMs += 10_000;
+    const second = await service.loginWithGoogle({ idToken: "t2" });
+    assert.equal(second.isNewUser, false);
+    assert.equal(second.user.id, first.user.id);
+    assert.equal(second.user.name, "Akhil Updated");
+    assert.equal(db._store.users.length, 1);
+  });
+
+  it("rotates refresh tokens and revokes all user sessions on refresh token reuse", async () => {
+    const db = makeAuthDb();
+    let clockMs = T0;
+    const service = createAuthService({
+      getDb: async () => db,
+      now: () => new Date(clockMs),
+      getConfig: () => CONFIG,
+      verifyGoogleToken: async () => ({
+        ok: true,
+        claims: {
+          googleSub: "sub-002",
+          email: "b@nith.ac.in",
+          emailVerified: true,
+          name: "Student B",
+          pictureUrl: null,
+        },
+      }),
+    });
+
+    const login = await service.loginWithGoogle({ idToken: "t1" });
+    clockMs += 5_000;
+    const refreshed = await service.refreshSession({
+      refreshToken: login.refreshToken,
+    });
+    assert.notEqual(refreshed.refreshToken, login.refreshToken);
+    assert.ok(refreshed.accessToken);
+
+    // Replaying the already-rotated old refresh token triggers reuse detection.
+    await assert.rejects(
+      service.refreshSession({ refreshToken: login.refreshToken }),
+      (err) => err instanceof AuthError && err.code === "REFRESH_TOKEN_REVOKED"
+    );
+
+    // Even the newly issued token should now be revoked.
+    await assert.rejects(
+      service.refreshSession({ refreshToken: refreshed.refreshToken }),
+      (err) => err instanceof AuthError && err.code === "REFRESH_TOKEN_REVOKED"
+    );
+  });
+
+  it("rejects expired refresh tokens, inactive users, and supports logout + logoutAll", async () => {
+    const db = makeAuthDb();
+    let clockMs = T0;
+    const service = createAuthService({
+      getDb: async () => db,
+      now: () => new Date(clockMs),
+      getConfig: () => CONFIG,
+      verifyGoogleToken: async () => ({
+        ok: true,
+        claims: {
+          googleSub: "sub-003",
+          email: "c@nith.ac.in",
+          emailVerified: true,
+          name: "Student C",
+          pictureUrl: null,
+        },
+      }),
+    });
+
+    const s1 = await service.loginWithGoogle({ idToken: "t1" });
+    const s2 = await service.loginWithGoogle({ idToken: "t1" });
+
+    await service.logout({ refreshToken: s1.refreshToken });
+
+    const allOut = await service.logoutAll({ userId: s1.user.id });
+    assert.equal(allOut.revokedSessions, 1);
+
+    await assert.rejects(
+      service.refreshSession({ refreshToken: s1.refreshToken }),
+      (err) => err instanceof AuthError && err.code === "REFRESH_TOKEN_REVOKED"
+    );
+    await assert.rejects(
+      service.refreshSession({ refreshToken: s2.refreshToken }),
+      (err) => err instanceof AuthError && err.code === "REFRESH_TOKEN_REVOKED"
+    );
+
+    // Fresh login that expires
+    const s3 = await service.loginWithGoogle({ idToken: "t1" });
+    clockMs += CONFIG.refreshExpiresMs + 1000;
+    await assert.rejects(
+      service.refreshSession({ refreshToken: s3.refreshToken }),
+      (err) => err instanceof AuthError && err.code === "REFRESH_TOKEN_EXPIRED"
+    );
+
+    // Inactive user rejected on getMe & login
+    db._store.users[0].isActive = false;
+    await assert.rejects(
+      service.getMe(s2.user.id),
+      (err) => err instanceof AuthError && err.code === "USER_INACTIVE"
+    );
+  });
+});
+
+describe("auth.middleware: Bearer JWT, dev fallback, optionalAuth, requireRole", () => {
+  function runMiddleware(mw, headers = {}, user) {
+    let nextCalled = false;
+    const req = {
+      user,
+      get(name) {
+        return headers[name.toLowerCase()];
+      },
+    };
+    const res = {
+      statusCode: 200,
+      body: null,
+      status(c) {
+        this.statusCode = c;
+        return this;
+      },
+      json(b) {
+        this.body = b;
+        return this;
+      },
+    };
+    mw(req, res, () => {
+      nextCalled = true;
+    });
+    return { nextCalled, req, res };
+  }
+
+  it("authenticates valid Bearer JWT even in production and blocks x-dev-user-id in production", () => {
+    const uid = "11111111-1111-4111-8111-111111111111";
+    const { token } = signAccessToken({
+      sub: uid,
+      role: "ORGANIZER",
+      secret: JWT_SECRET,
+      expiresInSeconds: 60,
+      nowMs: T0,
+    });
+
+    const requireAuth = createRequireAuth({
+      getConfig: () => CONFIG,
+      now: () => T0 + 1000,
+    });
+
+    const prevEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = "production";
+    try {
+      const ok = runMiddleware(requireAuth, { authorization: `Bearer ${token}` });
+      assert.equal(ok.nextCalled, true);
+      assert.deepEqual(ok.req.user, { id: uid, role: "ORGANIZER" });
+
+      const devBlocked = runMiddleware(requireAuth, { "x-dev-user-id": uid });
+      assert.equal(devBlocked.nextCalled, false);
+      assert.equal(devBlocked.res.statusCode, 401);
+    } finally {
+      process.env.NODE_ENV = prevEnv;
+    }
+
+    const expiredMw = createRequireAuth({
+      getConfig: () => CONFIG,
+      now: () => T0 + 61_000,
+    });
+    const expired = runMiddleware(expiredMw, { authorization: `Bearer ${token}` });
+    assert.equal(expired.res.statusCode, 401);
+    assert.equal(expired.res.body.code, "ACCESS_TOKEN_EXPIRED");
+  });
+
+  it("optionalAuth proceeds unauthenticated when no credentials and requireRole enforces roles", () => {
+    const optionalAuth = createOptionalAuth({ getConfig: () => CONFIG, now: () => T0 });
+    const anon = runMiddleware(optionalAuth, {});
+    assert.equal(anon.nextCalled, true);
+    assert.equal(anon.req.user, undefined);
+
+    const adminOnly = requireRole("ADMIN", "ORGANIZER");
+    assert.equal(runMiddleware(adminOnly, {}, undefined).res.statusCode, 401);
+    assert.equal(
+      runMiddleware(adminOnly, {}, { id: "u1", role: "STUDENT" }).res.statusCode,
+      403
+    );
+    assert.equal(
+      runMiddleware(adminOnly, {}, { id: "u1", role: "ORGANIZER" }).nextCalled,
+      true
+    );
+  });
+});
+
+describe("auth.validator & auth.controller", () => {
+  it("validates google login and refresh bodies", () => {
+    assert.deepEqual(validateGoogleLoginBody({ idToken: " tok " }), {
+      idToken: "tok",
+    });
+    assert.deepEqual(validateRefreshTokenBody({ refreshToken: " rt_1 " }), {
+      refreshToken: "rt_1",
+    });
+    assert.throws(() => validateGoogleLoginBody({}), HttpError);
+    assert.throws(() => validateRefreshTokenBody({ refreshToken: "" }), HttpError);
+  });
+
+  it("returns 200 with Cache-Control: no-store on auth controller responses", async () => {
+    const controller = createAuthController({
+      async loginWithGoogle(input) {
+        return { accessToken: "a", input };
+      },
+      async refreshSession(input) {
+        return { accessToken: "b", input };
+      },
+      async logout(input) {
+        return { loggedOut: true, input };
+      },
+      async logoutAll(input) {
+        return { loggedOut: true, input };
+      },
+      async getMe(uid) {
+        return { user: { id: uid } };
+      },
+    });
+
+    const res = {
+      headers: {},
+      statusCode: 0,
+      body: null,
+      set(k, v) {
+        this.headers[k] = v;
+      },
+      status(c) {
+        this.statusCode = c;
+        return this;
+      },
+      json(b) {
+        this.body = b;
+        return this;
+      },
+    };
+
+    await controller.googleLogin(
+      { body: { idToken: "gid" }, get: () => "Dart/3.0" },
+      res,
+      () => {}
+    );
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.headers["Cache-Control"], "no-store");
+    assert.equal(res.body.data.input.userAgent, "Dart/3.0");
+  });
+});

@@ -1,4 +1,5 @@
 import { prisma } from "../../lib/prisma.js";
+import { getUserTotalPoints } from "../../services/points.service.js";
 import { AppError, DEFAULT_ATTENDANCE_LIMIT } from "./profile.validation.js";
 
 /**
@@ -17,14 +18,7 @@ import { AppError, DEFAULT_ATTENDANCE_LIMIT } from "./profile.validation.js";
  * @returns {Promise<number>}
  */
 export async function getTotalPointsForUser(userId, client = prisma) {
-    // TODO (Member 8): Replace this temporary Prisma aggregation with Member 8's
-    // points service method once it is implemented and agreed with the team.
-    const result = await client.pointsLedger.aggregate({
-        where: { userId },
-        _sum: { amount: true },
-    });
-
-    return result._sum.amount ?? 0;
+    return getUserTotalPoints(userId, client);
 }
 
 /**

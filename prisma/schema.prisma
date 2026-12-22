@@ -196,6 +196,7 @@ model Event {
   endTime            DateTime    @map("end_time") @db.Timestamptz(3)
   attendanceOpensAt  DateTime?   @map("attendance_opens_at") @db.Timestamptz(3)
   attendanceClosesAt DateTime?   @map("attendance_closes_at") @db.Timestamptz(3)
+  points             Int         @default(0)
   status             EventStatus @default(DRAFT)
   clubId             String?     @map("club_id") @db.Uuid
   createdById        String      @map("created_by_id") @db.Uuid
@@ -206,10 +207,10 @@ model Event {
 
   club      Club?            @relation(fields: [clubId], references: [id], onDelete: SetNull)
   createdBy User             @relation("EventCreator", fields: [createdById], references: [id], onDelete: Restrict)
-  organizers  EventOrganizer[]
-  qrSessions  QrSession[]
-  attendances Attendance[]
-  points      PointsLedger[]
+  organizers    EventOrganizer[]
+  qrSessions    QrSession[]
+  attendances   Attendance[]
+  pointsLedger  PointsLedger[]
 
   @@index([status, startTime, id]) // issue 3: (status, start_time) + id for stable cursor paging
   @@index([createdById])
@@ -258,6 +259,7 @@ model Attendance {
   eventId     String   @map("event_id") @db.Uuid
   userId      String   @map("user_id") @db.Uuid
   qrSessionId String   @map("qr_session_id") @db.Uuid
+  deviceHash  String?  @map("device_hash")
   markedAt    DateTime @default(now()) @map("marked_at") @db.Timestamptz(3)
 
   event     Event       @relation(fields: [eventId], references: [id], onDelete: Restrict)
@@ -266,6 +268,7 @@ model Attendance {
   points    PointsLedger[]
 
   @@unique([eventId, userId]) // DB-level duplicate-scan guard
+  @@index([eventId, markedAt(sort: Desc)])
   @@index([userId, markedAt(sort: Desc)])
   @@index([qrSessionId])
   @@map("attendance")

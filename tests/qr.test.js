@@ -20,6 +20,7 @@ import {
 import { createQrScanService } from "../src/services/qrScan.service.js";
 import { createQrController } from "../src/controllers/qr.controller.js";
 import {
+  validateAttendanceListQuery,
   validateScanBody,
   validateUuidParam,
 } from "../src/validators/qr.validator.js";
@@ -764,14 +765,48 @@ describe("qrError / validators", () => {
     assert.equal(validateUuidParam(` ${EVENT_ID.toUpperCase()} `, "eventId"), EVENT_ID);
     assert.throws(() => validateUuidParam("nope", "eventId"), (e) => e instanceof HttpError && e.statusCode === 400);
 
-    assert.deepEqual(validateScanBody({ payload: "  abc  " }), { payload: "abc" });
+    assert.deepEqual(validateScanBody({ payload: "  abc  " }), {
+      payload: "abc",
+      deviceId: null,
+    });
+    assert.deepEqual(
+      validateScanBody({ payload: "abc", deviceId: "  dev-1234  " }),
+      { payload: "abc", deviceId: "dev-1234" }
+    );
+    assert.deepEqual(validateScanBody({ payload: "abc" }, "hdr-device-99"), {
+      payload: "abc",
+      deviceId: "hdr-device-99",
+    });
     for (const bad of [undefined, null, {}, { payload: "" }, { payload: "   " }, { payload: 5 }, { payload: "x".repeat(201) }]) {
       assert.throws(() => validateScanBody(bad), (e) => e instanceof HttpError && e.statusCode === 400);
+    }
+    for (const badDevice of ["", "abc", "x".repeat(129), 123]) {
+      assert.throws(
+        () => validateScanBody({ payload: "abc", deviceId: badDevice }),
+        (e) => e instanceof HttpError && e.statusCode === 400
+      );
     }
   });
 
   it("ignores any userId a client sneaks into the scan body", () => {
-    assert.deepEqual(validateScanBody({ payload: "abc", userId: OUTSIDER_ID }), { payload: "abc" });
+    assert.deepEqual(validateScanBody({ payload: "abc", userId: OUTSIDER_ID }), {
+      payload: "abc",
+      deviceId: null,
+    });
+  });
+
+  it("validates attendance list query parameters", () => {
+    assert.deepEqual(validateAttendanceListQuery({}), {
+      limit: 50,
+      offset: 0,
+      search: undefined,
+    });
+    assert.deepEqual(
+      validateAttendanceListQuery({ limit: "10", offset: "20", q: " alice " }),
+      { limit: 10, offset: 20, search: "alice" }
+    );
+    assert.throws(() => validateAttendanceListQuery({ limit: "101" }), HttpError);
+    assert.throws(() => validateAttendanceListQuery({ offset: "-1" }), HttpError);
   });
 });
 
