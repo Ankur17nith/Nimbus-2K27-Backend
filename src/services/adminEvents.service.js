@@ -93,6 +93,18 @@ export function createAdminEventsService({
     return event;
   }
 
+  // Only the creator or an admin may change who the organizers are. Assigned
+  // organizers can run the event but cannot recruit or remove other organizers.
+  function requireOwnerOrAdmin(actor, event) {
+    const isAdmin = String(actor.role ?? "").toUpperCase() === "ADMIN";
+    if (!isAdmin && event.createdById !== actor.id) {
+      throw new HttpError(
+        403,
+        "Only the event creator or an admin can change organizers"
+      );
+    }
+  }
+
   return {
     /**
      * Lists events that the organizer/admin can manage (including DRAFTs).
@@ -201,12 +213,20 @@ export function createAdminEventsService({
         }
       }
 
-      const updated = await db.event.update({
-        where: { id: eventId },
+      // Guard on status in the write itself so a cancel that lands between the
+      // read above and this write cannot be silently edited over.
+      const result = await db.event.updateMany({
+        where: { id: eventId, status: { not: "CANCELLED" } },
         data: updates,
+      });
+      if (result.count === 0) {
+        throw new HttpError(409, "Cannot edit a cancelled event");
+      }
+
+      const updated = await db.event.findUnique({
+        where: { id: eventId },
         select: ADMIN_EVENT_SELECT,
       });
-
       return { event: formatAdminEvent(updated) };
     },
 
@@ -228,15 +248,27 @@ export function createAdminEventsService({
       }
 
       const currentTime = now();
-      const published = await db.event.update({
-        where: { id: eventId },
+      if (existing.endTime <= currentTime) {
+        throw new HttpError(409, "Cannot publish an event that has already ended");
+      }
+
+      // Only a DRAFT may move to PUBLISHED. Doing the check inside the write stops
+      // a concurrent cancel from being overwritten by this publish.
+      const result = await db.event.updateMany({
+        where: { id: eventId, status: "DRAFT" },
         data: {
           status: "PUBLISHED",
           publishedAt: existing.publishedAt ?? currentTime,
         },
-        select: ADMIN_EVENT_SELECT,
       });
 
+      const published = await db.event.findUnique({
+        where: { id: eventId },
+        select: ADMIN_EVENT_SELECT,
+      });
+      if (result.count === 0 && published.status === "CANCELLED") {
+        throw new HttpError(409, "Cannot publish a cancelled event");
+      }
       return { event: formatAdminEvent(published) };
     },
 
@@ -255,19 +287,20 @@ export function createAdminEventsService({
 
       const currentTime = now();
       const cancelled = await db.$transaction(async (tx) => {
-        if (tx.qrSession?.updateMany) {
-          await tx.qrSession.updateMany({
-            where: { eventId, revokedAt: null },
-            data: { revokedAt: currentTime, revokedById: actor.id },
-          });
-        }
+        await tx.event.updateMany({
+          where: { id: eventId, status: { not: "CANCELLED" } },
+          data: { status: "CANCELLED", cancelledAt: currentTime },
+        });
 
-        return tx.event.update({
+        // Always revoke: harmless if a concurrent cancel already did, and it
+        // guarantees no live QR session survives a cancelled event.
+        await tx.qrSession.updateMany({
+          where: { eventId, revokedAt: null },
+          data: { revokedAt: currentTime, revokedById: actor.id },
+        });
+
+        return tx.event.findUnique({
           where: { id: eventId },
-          data: {
-            status: "CANCELLED",
-            cancelledAt: currentTime,
-          },
           select: ADMIN_EVENT_SELECT,
         });
       });
@@ -283,7 +316,11 @@ export function createAdminEventsService({
      */
     async assignOrganizer(eventId, targetUserId, actor) {
       const db = await getDb();
-      await loadEventAndAuthorize(db, eventId, actor);
+      const event = await loadEventAndAuthorize(db, eventId, actor);
+      requireOwnerOrAdmin(actor, event);
+      if (event.status === "CANCELLED") {
+        throw new HttpError(409, "Cannot change organizers of a cancelled event");
+      }
 
       const targetUser = await db.user.findUnique({
         where: { id: targetUserId },
@@ -292,6 +329,9 @@ export function createAdminEventsService({
 
       if (!targetUser || !targetUser.isActive || targetUser.deletedAt !== null) {
         throw new HttpError(404, "Target user not found or inactive");
+      }
+      if (!["ORGANIZER", "ADMIN"].includes(String(targetUser.role).toUpperCase())) {
+        throw new HttpError(400, "Only users with the organizer or admin role can be assigned");
       }
 
       const link = await db.eventOrganizer.upsert({
@@ -329,7 +369,8 @@ export function createAdminEventsService({
      */
     async removeOrganizer(eventId, targetUserId, actor) {
       const db = await getDb();
-      await loadEventAndAuthorize(db, eventId, actor);
+      const event = await loadEventAndAuthorize(db, eventId, actor);
+      requireOwnerOrAdmin(actor, event);
 
       const deleted = await db.eventOrganizer.deleteMany({
         where: { eventId, userId: targetUserId },

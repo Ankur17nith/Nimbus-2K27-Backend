@@ -26,37 +26,44 @@ import {
 //   POST /api/v1/attendance/scan                     student scan (any signed-in user)
 const router = express.Router();
 
-router.use(requireAuth);
-
+// requireAuth is attached per route, NOT with router.use(): this router is
+// mounted at /api/v1, so a router-level guard would also run for every other
+// /api/v1 path that reaches it (public leaderboards, unknown URLs -> 401 not 404).
 router.post(
   "/events/:eventId/qr-sessions",
+  requireAuth,
   presenterSessionRateLimiter,
   startSession
 );
 router.get(
   "/events/:eventId/qr-sessions/active",
+  requireAuth,
   presenterCodeRateLimiter,
   getActiveSession
 );
 router.get(
   "/events/:eventId/attendance/count",
+  requireAuth,
   presenterCodeRateLimiter,
   getAttendanceCount
 );
-router.get("/events/:eventId/attendance", getEventAttendees);
+router.get("/events/:eventId/attendance", requireAuth, getEventAttendees);
 
 router.get(
   "/qr-sessions/:sessionId/code",
+  requireAuth,
   presenterCodeRateLimiter,
   getCode
 );
 router.post(
   "/qr-sessions/:sessionId/revoke",
+  requireAuth,
   presenterSessionRateLimiter,
   revokeSession
 );
 router.post(
   "/attendance/scan",
+  requireAuth,
   scanUserRateLimiter,
   scanIpRateLimiter,
   scan

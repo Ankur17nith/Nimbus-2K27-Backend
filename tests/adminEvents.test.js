@@ -124,6 +124,17 @@ function makeAdminEventsDb() {
         Object.assign(ev, data, { updatedAt: new Date(T0 + 1000) });
         return { ...ev };
       },
+      async updateMany({ where, data }) {
+        const ev = events.get(where.id);
+        if (!ev) return { count: 0 };
+        const s = where.status;
+        if (typeof s === "string" && ev.status !== s) return { count: 0 };
+        if (s && typeof s === "object" && "not" in s && ev.status === s.not) {
+          return { count: 0 };
+        }
+        Object.assign(ev, data, { updatedAt: new Date(T0 + 1000) });
+        return { count: 1 };
+      },
     },
     async $transaction(fn) {
       return fn(db);
@@ -304,5 +315,148 @@ describe("adminEvents.service", () => {
     );
     assert.equal(res.statusCode, 201);
     assert.equal(res.body.success, true);
+  });
+  describe("hardening", () => {
+    const org = { id: ORG_ID, role: "ORGANIZER" };
+    const assigned = { id: ASSIGNED_ID, role: "ORGANIZER" };
+    const admin = { id: ADMIN_ID, role: "ADMIN" };
+
+    async function setup() {
+      const db = makeAdminEventsDb();
+      const service = createAdminEventsService({
+        getDb: async () => db,
+        now: () => new Date(T0),
+      });
+      const { event } = await service.createEvent(
+        validateCreateEventBody({
+          title: "Talk",
+          startTime: "2026-12-21T10:00:00.000Z",
+          endTime: "2026-12-21T12:00:00.000Z",
+        }),
+        org
+      );
+      return { db, service, event };
+    }
+    const is = (code) => (e) => e instanceof HttpError && e.statusCode === code;
+
+    it("a publish that loses the race to a cancel does not resurrect the event", async () => {
+      const { db, service, event } = await setup();
+      // Simulate: publish read DRAFT, then a cancel committed before its write.
+      const realFind = db.event.findUnique;
+      let first = true;
+      db.event.findUnique = async (args) => {
+        const row = await realFind(args);
+        if (first && row) {
+          first = false;
+          db._store.events.get(event.id).status = "CANCELLED";
+          return { ...row }; // stale DRAFT snapshot, as the publish saw it
+        }
+        return realFind(args);
+      };
+      await assert.rejects(service.publishEvent(event.id, org), is(409));
+      assert.equal(db._store.events.get(event.id).status, "CANCELLED");
+      assert.equal(db._store.events.get(event.id).publishedAt, null);
+    });
+
+    it("an edit that loses the race to a cancel is rejected, not applied", async () => {
+      const { db, service, event } = await setup();
+      const realFind = db.event.findUnique;
+      let first = true;
+      db.event.findUnique = async (args) => {
+        const row = await realFind(args);
+        if (first && row) {
+          first = false;
+          db._store.events.get(event.id).status = "CANCELLED";
+          return { ...row };
+        }
+        return realFind(args);
+      };
+      await assert.rejects(service.updateEvent(event.id, { title: "Late edit" }, org), is(409));
+      assert.equal(db._store.events.get(event.id).title, "Talk");
+    });
+
+    it("refuses to publish an event that has already ended", async () => {
+      const { db } = await setup();
+      const late = createAdminEventsService({
+        getDb: async () => db,
+        now: () => new Date("2026-12-22T00:00:00.000Z"),
+      });
+      const id = [...db._store.events.keys()][0];
+      await assert.rejects(late.publishEvent(id, org), is(409));
+    });
+
+    it("publishing twice is idempotent and keeps the first publishedAt", async () => {
+      const { service, event } = await setup();
+      const a = await service.publishEvent(event.id, org);
+      const b = await service.publishEvent(event.id, org);
+      assert.equal(b.event.publishedAt, a.event.publishedAt);
+      assert.equal(b.event.status, "published");
+    });
+
+    it("cancelling twice is idempotent and keeps the first cancelledAt", async () => {
+      const { service, event } = await setup();
+      const a = await service.cancelEvent(event.id, org);
+      const b = await service.cancelEvent(event.id, admin);
+      assert.equal(b.event.cancelledAt, a.event.cancelledAt);
+    });
+
+    it("cancel revokes sessions and records who revoked them", async () => {
+      const { db, service, event } = await setup();
+      db._store.qrSessions.push(
+        { id: "s1", eventId: event.id, revokedAt: null, revokedById: null },
+        { id: "s2", eventId: "other-event", revokedAt: null, revokedById: null }
+      );
+      await service.cancelEvent(event.id, admin);
+      assert.ok(db._store.qrSessions[0].revokedAt);
+      assert.equal(db._store.qrSessions[0].revokedById, ADMIN_ID);
+      assert.equal(db._store.qrSessions[1].revokedAt, null);
+    });
+
+    it("an assigned organizer cannot add or remove organizers", async () => {
+      const { service, event } = await setup();
+      await service.assignOrganizer(event.id, ASSIGNED_ID, org);
+      await assert.rejects(service.assignOrganizer(event.id, STUDENT_ID, assigned), is(403));
+      await assert.rejects(service.removeOrganizer(event.id, ASSIGNED_ID, assigned), is(403));
+      // creator and admin still can
+      await service.removeOrganizer(event.id, ASSIGNED_ID, org);
+      await service.assignOrganizer(event.id, ASSIGNED_ID, admin);
+    });
+
+    it("only organizer/admin-role users can be assigned, and not on cancelled events", async () => {
+      const { service, event } = await setup();
+      await assert.rejects(service.assignOrganizer(event.id, STUDENT_ID, org), is(400));
+      await service.cancelEvent(event.id, org);
+      await assert.rejects(service.assignOrganizer(event.id, ASSIGNED_ID, org), is(409));
+    });
+
+    it("an unrelated organizer cannot edit, publish or cancel someone else's event", async () => {
+      const { service, event } = await setup();
+      const other = { id: ASSIGNED_ID, role: "ORGANIZER" };
+      await assert.rejects(service.updateEvent(event.id, { title: "x" }, other), is(403));
+      await assert.rejects(service.publishEvent(event.id, other), is(403));
+      await assert.rejects(service.cancelEvent(event.id, other), is(403));
+      await assert.rejects(service.cancelEvent(event.id, undefined), is(401));
+    });
+
+    it("can move times consistently on partial updates", async () => {
+      const { service, event } = await setup();
+      await assert.rejects(
+        service.updateEvent(event.id, { endTime: new Date("2026-12-21T09:00:00.000Z") }, org),
+        is(400)
+      );
+      await assert.rejects(
+        service.updateEvent(event.id, { startTime: new Date("2026-12-21T13:00:00.000Z") }, org),
+        is(400)
+      );
+    });
+  });
+
+  it("qr.routes attaches requireAuth per route, never router-wide", async () => {
+    const { readFile } = await import("node:fs/promises");
+    const src = await readFile(new URL("../src/routes/qr.routes.js", import.meta.url), "utf8");
+    assert.doesNotMatch(src, /router\.use\(\s*requireAuth/);
+    const routes = src.match(/router\.(get|post)\(/g) ?? [];
+    const guarded = src.match(/requireAuth,/g) ?? [];
+    assert.equal(guarded.length, routes.length);
   });
 });
