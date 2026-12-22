@@ -11,6 +11,7 @@ import {
   getAttendanceCount,
   getCode,
   getEventAttendees,
+  renderQr,
   revokeSession,
   scan,
   startSession,
@@ -68,5 +69,6 @@ router.post(
   scanIpRateLimiter,
   scan
 );
+router.get("/qr/render", requireAuth, renderQr);
 
 export default router;

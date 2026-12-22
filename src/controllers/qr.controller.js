@@ -1,6 +1,8 @@
 import * as defaultQrService from "../services/qr.service.js";
 import * as defaultQrScanService from "../services/qrScan.service.js";
 import { QrError, qrError } from "../utils/qrError.js";
+import { renderQrSvg, renderQrSvgDataUri } from "../utils/qrSvg.js";
+import { HttpError } from "../utils/httpError.js";
 import {
   validateAttendanceListQuery,
   validateScanBody,
@@ -150,6 +152,50 @@ export function createQrController({
       noStore(res);
       res.status(201).json({ success: true, data });
     }),
+
+    /**
+     * GET /api/v1/qr/render?text=...&format=svg|json&size=256
+     * Converts any QR string into a visual SVG QR code (or JSON with svg + dataUri).
+     */
+    renderQr: handle(async (req, res) => {
+      requireUser(req);
+      const text = typeof req.query?.text === "string" ? req.query.text.trim() : "";
+      if (!text) {
+        throw new HttpError(400, "Query parameter 'text' is required");
+      }
+
+      let size = 256;
+      if (req.query?.size !== undefined && req.query.size !== "") {
+        const parsed = Number(req.query.size);
+        if (!Number.isInteger(parsed) || parsed < 64 || parsed > 1024) {
+          throw new HttpError(400, "Query parameter 'size' must be an integer between 64 and 1024");
+        }
+        size = parsed;
+      }
+
+      const format = String(req.query?.format ?? "svg").trim().toLowerCase();
+      if (format !== "svg" && format !== "json") {
+        throw new HttpError(400, "Query parameter 'format' must be 'svg' or 'json'");
+      }
+
+      const svg = renderQrSvg(text, { size });
+      noStore(res);
+
+      if (format === "json") {
+        res.status(200).json({
+          success: true,
+          data: {
+            text,
+            svg,
+            dataUri: renderQrSvgDataUri(text, { size }),
+          },
+        });
+        return;
+      }
+
+      res.set("Content-Type", "image/svg+xml; charset=utf-8");
+      res.status(200).send(svg);
+    }),
   };
 }
 
@@ -157,8 +203,10 @@ const defaultController = createQrController();
 
 export const startSession = defaultController.startSession;
 export const getActiveSession = defaultController.getActiveSession;
+export const getCurrentCode = defaultController.getCurrentCode;
 export const getCode = defaultController.getCode;
 export const revokeSession = defaultController.revokeSession;
 export const getAttendanceCount = defaultController.getAttendanceCount;
 export const getEventAttendees = defaultController.getEventAttendees;
 export const scan = defaultController.scan;
+export const renderQr = defaultController.renderQr;

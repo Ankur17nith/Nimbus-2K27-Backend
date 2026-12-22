@@ -9,6 +9,7 @@ import {
   signCode,
   windowFor,
 } from "../utils/qrToken.js";
+import { renderQrSvgDataUri } from "../utils/qrSvg.js";
 
 /**
  * Lazily resolves the shared Prisma client so unit tests can inject a mock
@@ -54,12 +55,16 @@ export function buildCodeBundle(session, config, now, counts = null) {
   const counter = counterAt(nowMs, config.rotationMs);
   const current = windowFor(counter, timing);
 
-  const describe = (c, w) => ({
-    payload: signCode(key, session.id, c),
-    validFrom: toIso(w.validFromMs),
-    rotatesAt: toIso(w.rotatesAtMs),
-    acceptedUntil: toIso(w.acceptedUntilMs),
-  });
+  const describe = (c, w) => {
+    const payload = signCode(key, session.id, c);
+    return {
+      payload,
+      svgDataUri: renderQrSvgDataUri(payload),
+      validFrom: toIso(w.validFromMs),
+      rotatesAt: toIso(w.rotatesAtMs),
+      acceptedUntil: toIso(w.acceptedUntilMs),
+    };
+  };
 
   const nextWindow = windowFor(counter + 1, timing);
   const hasNext = nextWindow.validFromMs < session.expiresAt.getTime();

@@ -909,4 +909,48 @@ describe("qr.controller", () => {
     await broken.getCode({ user: organizer, params: { sessionId: EVENT_ID } }, makeRes(), (e) => (received = e));
     assert.equal(received, boom);
   });
+
+  it("renderQr converts QR strings to visual SVG and JSON dataUri", async () => {
+    const { generateQrMatrix, renderQrSvg, renderQrSvgDataUri } = await import(
+      "../src/utils/qrSvg.js"
+    );
+
+    const payload = `v1.${EVENT_ID}.88200.AbCdEfGhIjKlMnOpQrStUv`;
+    const matrix = generateQrMatrix(payload);
+    assert.ok(matrix.length >= 29);
+    assert.equal(matrix.length, matrix[0].length);
+
+    const svg = renderQrSvg(payload, { size: 300 });
+    assert.ok(svg.startsWith("<svg "));
+    assert.ok(svg.includes('width="300"'));
+    assert.ok(svg.includes("<path "));
+
+    const uri = renderQrSvgDataUri(payload);
+    assert.ok(uri.startsWith("data:image/svg+xml;base64,"));
+
+    const svgRes = makeRes();
+    let sentBody = null;
+    svgRes.send = (b) => {
+      sentBody = b;
+      return svgRes;
+    };
+    await controller.renderQr(
+      { user: organizer, query: { text: payload, size: "200" } },
+      svgRes,
+      () => assert.fail("should not error")
+    );
+    assert.equal(svgRes.statusCode, 200);
+    assert.equal(svgRes.headers["Content-Type"], "image/svg+xml; charset=utf-8");
+    assert.ok(sentBody.startsWith("<svg "));
+
+    const jsonRes = makeRes();
+    await controller.renderQr(
+      { user: organizer, query: { text: payload, format: "json" } },
+      jsonRes,
+      () => assert.fail("should not error")
+    );
+    assert.equal(jsonRes.statusCode, 200);
+    assert.equal(jsonRes.body.success, true);
+    assert.ok(jsonRes.body.data.dataUri.startsWith("data:image/svg+xml;base64,"));
+  });
 });
