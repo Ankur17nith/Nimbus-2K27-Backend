@@ -5,7 +5,7 @@ const MAX_TITLE_LENGTH = 150;
 const MAX_TYPE_LENGTH = 60;
 const MAX_VENUE_LENGTH = 200;
 const MAX_DESCRIPTION_LENGTH = 2000;
-const MAX_EVENT_POINTS = 10_000;
+const VALID_POINT_TIERS = new Set(["SMALL", "STANDARD", "FLAGSHIP"]);
 
 function parseRequiredString(value, field, maxLen) {
   if (typeof value !== "string" || value.trim() === "") {
@@ -64,15 +64,22 @@ function parseIsoDate(value, field, { required = false, nullable = false } = {})
   return date;
 }
 
-function parseOptionalPoints(value) {
+function parseOptionalPointTier(value) {
   if (value === undefined) return undefined;
-  if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > MAX_EVENT_POINTS) {
+  if (typeof value !== "string") {
     throw new HttpError(
       400,
-      `Invalid request: 'points' must be an integer between 0 and ${MAX_EVENT_POINTS}`
+      "Invalid request: 'pointTier' must be 'small', 'standard', or 'flagship'"
     );
   }
-  return value;
+  const normalized = value.trim().toUpperCase();
+  if (!VALID_POINT_TIERS.has(normalized)) {
+    throw new HttpError(
+      400,
+      "Invalid request: 'pointTier' must be 'small', 'standard', or 'flagship'"
+    );
+  }
+  return normalized;
 }
 
 function parseOptionalClubId(value) {
@@ -109,7 +116,7 @@ export function validateCreateEventBody(body) {
   const attendanceClosesAt = parseIsoDate(body.attendanceClosesAt, "attendanceClosesAt", {
     nullable: true,
   });
-  const points = parseOptionalPoints(body.points) ?? 0;
+  const pointTier = parseOptionalPointTier(body.pointTier) ?? "STANDARD";
   const clubId = parseOptionalClubId(body.clubId);
 
   if (endTime <= startTime) {
@@ -135,7 +142,7 @@ export function validateCreateEventBody(body) {
     endTime,
     ...(attendanceOpensAt !== undefined ? { attendanceOpensAt } : {}),
     ...(attendanceClosesAt !== undefined ? { attendanceClosesAt } : {}),
-    points,
+    pointTier,
     ...(clubId !== undefined ? { clubId } : {}),
   };
 }
@@ -193,8 +200,8 @@ export function validateUpdateEventBody(body) {
       { nullable: true }
     );
   }
-  if ("points" in body) {
-    updates.points = parseOptionalPoints(body.points);
+  if ("pointTier" in body) {
+    updates.pointTier = parseOptionalPointTier(body.pointTier);
   }
   if ("clubId" in body) {
     updates.clubId = parseOptionalClubId(body.clubId);

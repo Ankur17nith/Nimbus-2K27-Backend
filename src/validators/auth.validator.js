@@ -24,7 +24,19 @@ export function validateGoogleLoginBody(body) {
     );
   }
 
-  return { idToken: trimmed };
+  let loginAs = "student";
+  if (body && typeof body === "object" && body.loginAs !== undefined && body.loginAs !== null && body.loginAs !== "") {
+    if (typeof body.loginAs !== "string") {
+      throw new HttpError(400, "Invalid request: 'loginAs' must be 'student' or 'admin'");
+    }
+    const normalized = body.loginAs.trim().toLowerCase();
+    if (normalized !== "student" && normalized !== "admin") {
+      throw new HttpError(400, "Invalid request: 'loginAs' must be 'student' or 'admin'");
+    }
+    loginAs = normalized;
+  }
+
+  return { idToken: trimmed, loginAs };
 }
 
 /**

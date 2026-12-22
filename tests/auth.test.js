@@ -507,12 +507,125 @@ describe("auth.validator & auth.controller", () => {
   it("validates google login and refresh bodies", () => {
     assert.deepEqual(validateGoogleLoginBody({ idToken: " tok " }), {
       idToken: "tok",
+      loginAs: "student",
+    });
+    assert.deepEqual(validateGoogleLoginBody({ idToken: " tok ", loginAs: "ADMIN" }), {
+      idToken: "tok",
+      loginAs: "admin",
     });
     assert.deepEqual(validateRefreshTokenBody({ refreshToken: " rt_1 " }), {
       refreshToken: "rt_1",
     });
     assert.throws(() => validateGoogleLoginBody({}), HttpError);
+    assert.throws(() => validateGoogleLoginBody({ idToken: "tok", loginAs: "superuser" }), HttpError);
     assert.throws(() => validateRefreshTokenBody({ refreshToken: "" }), HttpError);
+  });
+
+  it("rejects student accounts attempting Admin Login and returns redirectTo by role", async () => {
+    const users = new Map([
+      [
+        "admin-1",
+        {
+          id: "admin-1",
+          googleSub: "sub-admin",
+          email: "admin@nimbus.local",
+          emailVerified: true,
+          name: "Admin",
+          pictureUrl: null,
+          role: "ADMIN",
+          isActive: true,
+          deletedAt: null,
+          lastLoginAt: null,
+        },
+      ],
+    ]);
+    const refreshTokens = [];
+    const db = {
+      user: {
+        async findUnique({ where }) {
+          if (where.googleSub) {
+            return [...users.values()].find((u) => u.googleSub === where.googleSub) ?? null;
+          }
+          if (where.email) {
+            return [...users.values()].find((u) => u.email === where.email) ?? null;
+          }
+          return users.get(where.id) ?? null;
+        },
+        async create({ data }) {
+          const u = { id: `u-${users.size + 1}`, ...data, deletedAt: null };
+          users.set(u.id, u);
+          return u;
+        },
+        async update({ where, data }) {
+          const u = { ...users.get(where.id), ...data };
+          users.set(where.id, u);
+          return u;
+        },
+      },
+      refreshToken: {
+        async create({ data }) {
+          refreshTokens.push(data);
+          return data;
+        },
+      },
+      async $transaction(fn) {
+        return fn(db);
+      },
+    };
+
+    const { createAuthService } = await import("../src/services/auth.service.js");
+    const service = createAuthService({
+      getDb: async () => db,
+      getConfig: () => ({
+        googleClientIds: ["client-1"],
+        allowedEmailDomains: [],
+        accessSecret: "test-secret-that-is-at-least-32-chars-long",
+        issuer: "nimbus",
+        accessExpiresSeconds: 900,
+        refreshExpiresMs: 86400_000,
+      }),
+      verifyGoogleToken: async (token) => ({
+        ok: true,
+        claims:
+          token === "admin-tok"
+            ? {
+                googleSub: "sub-admin",
+                email: "admin@nimbus.local",
+                emailVerified: true,
+                name: "Admin",
+                pictureUrl: null,
+              }
+            : {
+                googleSub: "sub-student",
+                email: "student@nimbus.local",
+                emailVerified: true,
+                name: "Student",
+                pictureUrl: null,
+              },
+      }),
+    });
+
+    // Student signing in via Student Login -> STUDENT role & student_home
+    const studentLogin = await service.loginWithGoogle({
+      idToken: "student-tok",
+      loginAs: "student",
+    });
+    assert.equal(studentLogin.user.role, "STUDENT");
+    assert.equal(studentLogin.user.redirectTo, "student_home");
+
+    // Student attempting Admin Login -> 403 ADMIN_ACCESS_DENIED
+    await assert.rejects(
+      service.loginWithGoogle({ idToken: "student-tok", loginAs: "admin" }),
+      (e) => e.statusCode === 403 && e.code === "ADMIN_ACCESS_DENIED"
+    );
+
+    // Admin signing in via Admin Login -> ADMIN role & admin_dashboard
+    const adminLogin = await service.loginWithGoogle({
+      idToken: "admin-tok",
+      loginAs: "admin",
+    });
+    assert.equal(adminLogin.user.role, "ADMIN");
+    assert.equal(adminLogin.user.redirectTo, "admin_dashboard");
   });
 
   it("returns 200 with Cache-Control: no-store on auth controller responses", async () => {

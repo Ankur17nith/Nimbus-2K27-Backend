@@ -2,38 +2,74 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 
 import {
-  validateManualAwardBody,
+  validateDeclareResultsBody,
   validatePointsHistoryQuery,
   validateReversePointsBody,
 } from "../src/validators/points.validator.js";
-import { createPointsService } from "../src/services/points.service.js";
+import {
+  ATTENDANCE_POINTS,
+  calculateWinnerBonuses,
+  createPointsService,
+} from "../src/services/points.service.js";
 import { createPointsController } from "../src/controllers/points.controller.js";
 import { HttpError } from "../src/utils/httpError.js";
 
 const T0 = Date.parse("2026-12-21T10:00:00.000Z");
 const ADMIN_ID = "11111111-1111-4111-8111-111111111111";
 const ORG_ID = "22222222-2222-4222-8222-222222222222";
-const STUDENT_ID = "33333333-3333-4333-8333-333333333333";
+const STUDENT_1 = "33333333-3333-4333-8333-333333333331";
+const STUDENT_2 = "33333333-3333-4333-8333-333333333332";
+const STUDENT_3 = "33333333-3333-4333-8333-333333333333";
+const STUDENT_4 = "33333333-3333-4333-8333-333333333334";
 const CLUB_ID = "44444444-4444-4444-8444-444444444444";
 const EVENT_ID = "55555555-5555-4555-8555-555555555555";
+const DRAFT_EVENT_ID = "55555555-5555-4555-8555-555555555556";
 
-function makePointsDb() {
+function makePointsDb({ pointTier = "STANDARD" } = {}) {
   const users = new Map([
-    [STUDENT_ID, { id: STUDENT_ID, isActive: true, deletedAt: null }],
+    [STUDENT_1, { id: STUDENT_1, name: "Alice", isActive: true, deletedAt: null }],
+    [STUDENT_2, { id: STUDENT_2, name: "Bob", isActive: true, deletedAt: null }],
+    [STUDENT_3, { id: STUDENT_3, name: "Charlie", isActive: true, deletedAt: null }],
+    [STUDENT_4, { id: STUDENT_4, name: "Dana", isActive: true, deletedAt: null }],
   ]);
   const clubs = new Map([
     [CLUB_ID, { id: CLUB_ID, name: "ACM", isActive: true, deletedAt: null }],
   ]);
   const events = new Map([
-    [EVENT_ID, { id: EVENT_ID, title: "Hackathon", createdById: ORG_ID, organizers: [] }],
+    [
+      EVENT_ID,
+      {
+        id: EVENT_ID,
+        title: "Hackathon",
+        status: "PUBLISHED",
+        pointTier,
+        createdById: ORG_ID,
+        organizers: [],
+      },
+    ],
+    [
+      DRAFT_EVENT_ID,
+      {
+        id: DRAFT_EVENT_ID,
+        title: "Draft Event",
+        status: "DRAFT",
+        pointTier,
+        createdById: ORG_ID,
+        organizers: [],
+      },
+    ],
   ]);
   const ledger = [];
 
-  return {
-    _store: { ledger },
+  const db = {
+    _store: { ledger, events },
     user: {
       async findUnique({ where }) {
         return users.get(where.id) ?? null;
+      },
+      async findMany({ where }) {
+        const ids = where?.id?.in ?? [];
+        return ids.map((id) => users.get(id)).filter(Boolean);
       },
     },
     club: {
@@ -65,8 +101,13 @@ function makePointsDb() {
       async findMany({ where, take = 20, skip = 0 }) {
         return ledger
           .filter((l) => {
-            if (where.userId && l.userId !== where.userId) return false;
-            if (where.clubId && l.clubId !== where.clubId) return false;
+            if (where?.userId && l.userId !== where.userId) return false;
+            if (where?.clubId && l.clubId !== where.clubId) return false;
+            if (where?.eventId && l.eventId !== where.eventId) return false;
+            if (where?.reason && l.reason !== where.reason) return false;
+            if (where?.reversedBy === null) {
+              if (ledger.some((rev) => rev.reversesEntryId === l.id)) return false;
+            }
             return true;
           })
           .slice(skip, skip + take);
@@ -108,43 +149,152 @@ function makePointsDb() {
         return { _sum: { amount: sum } };
       },
     },
+    async $transaction(fn) {
+      return fn(db);
+    },
   };
+
+  return db;
 }
 
-describe("points.validator", () => {
-  it("validates manual award, correction, reversal, and history queries", () => {
-    const valid = validateManualAwardBody({
-      recipientType: "club",
-      recipientId: CLUB_ID,
-      amount: 100,
-      reason: "manual_award",
-      note: " Winner prize ",
-      idempotencyKey: "win-1",
-    });
-    assert.equal(valid.recipientType, "club");
-    assert.equal(valid.reason, "MANUAL_AWARD");
-    assert.equal(valid.note, "Winner prize");
+describe("pointSystem: seniors calculation formulas", () => {
+  it("computes Solo, Equal, and Ranked bonuses for Standard (120), Small (60), and Flagship (180) tiers", () => {
+    assert.equal(ATTENDANCE_POINTS, 15);
 
+    // Solo: 75% cap
+    assert.equal(
+      calculateWinnerBonuses({ tier: "STANDARD", mode: "SOLO", winners: [{ userIds: [STUDENT_1] }] })[0].bonus,
+      90
+    );
+    assert.equal(
+      calculateWinnerBonuses({ tier: "SMALL", mode: "SOLO", winners: [{ userIds: [STUDENT_1] }] })[0].bonus,
+      45
+    );
+    assert.equal(
+      calculateWinnerBonuses({ tier: "FLAGSHIP", mode: "SOLO", winners: [{ userIds: [STUDENT_1] }] })[0].bonus,
+      135
+    );
+
+    // Equal (Standard = 120): 2->60, 3->40, 4->30, 5->24, 6->20, 7->17, 8+->15 floor
+    for (const [count, expected] of [
+      [2, 60],
+      [3, 40],
+      [4, 30],
+      [5, 24],
+      [6, 20],
+      [7, 17],
+      [8, 15],
+      [10, 15],
+    ]) {
+      const winners = Array.from({ length: count }, (_, i) => ({ userIds: [`u-${i}`] }));
+      const res = calculateWinnerBonuses({ tier: "STANDARD", mode: "EQUAL", winners });
+      assert.ok(res.every((r) => r.bonus === expected));
+    }
+
+    // Ranked (Standard = 120): Top 2 (80/40), Top 3 (60/40/20), Top 4 (48/36/24/15*)
+    const top2 = calculateWinnerBonuses({
+      tier: "STANDARD",
+      mode: "RANKED",
+      winners: [
+        { userIds: ["u1"], rank: 1 },
+        { userIds: ["u2"], rank: 2 },
+      ],
+    });
+    assert.deepEqual(top2.map((r) => r.bonus), [80, 40]);
+
+    const top4 = calculateWinnerBonuses({
+      tier: "STANDARD",
+      mode: "RANKED",
+      winners: [
+        { userIds: ["u1"], rank: 1 },
+        { userIds: ["u2"], rank: 2 },
+        { userIds: ["u3"], rank: 3 },
+        { userIds: ["u4"], rank: 4 },
+      ],
+    });
+    assert.deepEqual(top4.map((r) => r.bonus), [48, 36, 24, 15]);
+
+    // Small tier Top 3: 30 / 20 / 15* (10 raised to 15 floor)
+    const smallTop3 = calculateWinnerBonuses({
+      tier: "SMALL",
+      mode: "RANKED",
+      winners: [
+        { userIds: ["u1"], rank: 1 },
+        { userIds: ["u2"], rank: 2 },
+        { userIds: ["u3"], rank: 3 },
+      ],
+    });
+    assert.deepEqual(smallTop3.map((r) => r.bonus), [30, 20, 15]);
+  });
+
+  it("applies slot-averaging for ties in Ranked mode", () => {
+    // Tie for 1st in Top 3: (60 + 40) / 2 = 50 each, 3rd gets 20
+    const tieFirst = calculateWinnerBonuses({
+      tier: "STANDARD",
+      mode: "RANKED",
+      winners: [
+        { userIds: ["u1"], rank: 1 },
+        { userIds: ["u2"], rank: 1 },
+        { userIds: ["u3"], rank: 3 },
+      ],
+    });
+    assert.deepEqual(tieFirst.map((r) => r.bonus), [50, 50, 20]);
+
+    // Tie for 2nd in Top 3: 1st gets 60, tied 2nd get (40 + 20) / 2 = 30 each
+    const tieSecond = calculateWinnerBonuses({
+      tier: "STANDARD",
+      mode: "RANKED",
+      winners: [
+        { userIds: ["u1"], rank: 1 },
+        { userIds: ["u2"], rank: 2 },
+        { userIds: ["u3"], rank: 2 },
+      ],
+    });
+    assert.deepEqual(tieSecond.map((r) => r.bonus), [60, 30, 30]);
+  });
+});
+
+describe("points.validator", () => {
+  it("validates event result declarations, team entries, ties, and rejects invalid payloads", () => {
+    const solo = validateDeclareResultsBody({
+      mode: "solo",
+      winners: [{ userId: STUDENT_1 }],
+    });
+    assert.equal(solo.mode, "SOLO");
+
+    const rankedTie = validateDeclareResultsBody({
+      mode: "RANKED",
+      winners: [
+        { userIds: [STUDENT_1, STUDENT_2], teamName: "Team Alpha", rank: 1 },
+        { userId: STUDENT_3, rank: 1 },
+        { userId: STUDENT_4, rank: 3 },
+      ],
+    });
+    assert.equal(rankedTie.winners.length, 3);
+
+    // Rejects duplicate user across winners
     assert.throws(
       () =>
-        validateManualAwardBody({
-          recipientType: "user",
-          recipientId: STUDENT_ID,
-          amount: -10,
-          reason: "MANUAL_AWARD",
-          note: "bad",
+        validateDeclareResultsBody({
+          mode: "EQUAL",
+          winners: [{ userId: STUDENT_1 }, { userId: STUDENT_1 }],
         }),
       HttpError
     );
 
-    const correction = validateManualAwardBody({
-      recipientType: "user",
-      recipientId: STUDENT_ID,
-      amount: -10,
-      reason: "CORRECTION",
-      note: "Penalty",
-    });
-    assert.equal(correction.amount, -10);
+    // Rejects non-contiguous ranks (e.g. two rank 1s followed by rank 2 instead of rank 3)
+    assert.throws(
+      () =>
+        validateDeclareResultsBody({
+          mode: "RANKED",
+          winners: [
+            { userId: STUDENT_1, rank: 1 },
+            { userId: STUDENT_2, rank: 1 },
+            { userId: STUDENT_3, rank: 2 },
+          ],
+        }),
+      HttpError
+    );
 
     assert.deepEqual(validateReversePointsBody({ note: " Mistake " }), {
       note: "Mistake",
@@ -153,124 +303,98 @@ describe("points.validator", () => {
   });
 });
 
-describe("points.service: manual awards, corrections, idempotency, and reversals", () => {
-  it("awards points to students and clubs, enforces idempotency, and reverses without rewriting history", async () => {
-    const db = makePointsDb();
+describe("points.service: event results, team awards, revisions, and reversals", () => {
+  it("awards full team bonus to every member, prevents duplicate declarations, and revises without affecting attendance", async () => {
+    const db = makePointsDb({ pointTier: "STANDARD" });
     const service = createPointsService({ getDb: async () => db });
     const admin = { id: ADMIN_ID, role: "ADMIN" };
     const org = { id: ORG_ID, role: "ORGANIZER" };
-    const student = { id: STUDENT_ID, role: "STUDENT" };
+    const student = { id: STUDENT_1, role: "STUDENT" };
 
-    // Students cannot award
+    // Pre-existing attendance entry (+15) must never be touched by result revisions
+    db._store.ledger.push({
+      id: "att-ledger-1",
+      userId: STUDENT_1,
+      amount: 15,
+      reason: "ATTENDANCE",
+      eventId: EVENT_ID,
+      attendanceId: "att-1",
+      createdAt: new Date(T0 - 5000),
+    });
+
+    // Students cannot declare results
     await assert.rejects(
-      service.awardManualPoints(
-        {
-          recipientType: "user",
-          recipientId: STUDENT_ID,
-          amount: 50,
-          reason: "MANUAL_AWARD",
-          note: "Hack",
-        },
+      service.declareEventResults(
+        EVENT_ID,
+        validateDeclareResultsBody({ mode: "SOLO", winners: [{ userId: STUDENT_1 }] }),
         student
       ),
       (e) => e instanceof HttpError && e.statusCode === 403
     );
 
-    // Organizers cannot issue corrections or awards without an event they manage
+    // Cannot declare results for DRAFT events
     await assert.rejects(
-      service.awardManualPoints(
-        {
-          recipientType: "user",
-          recipientId: STUDENT_ID,
-          amount: 50,
-          reason: "MANUAL_AWARD",
-          note: "No event",
-        },
+      service.declareEventResults(
+        DRAFT_EVENT_ID,
+        validateDeclareResultsBody({ mode: "SOLO", winners: [{ userId: STUDENT_1 }] }),
         org
       ),
-      (e) => e instanceof HttpError && e.statusCode === 403
-    );
-
-    // Organizer CAN award for an event they manage
-    const orgAward = await service.awardManualPoints(
-      {
-        recipientType: "user",
-        recipientId: STUDENT_ID,
-        amount: 25,
-        reason: "MANUAL_AWARD",
-        note: "Best Pitch",
-        eventId: EVENT_ID,
-        idempotencyKey: "pitch-1",
-      },
-      org
-    );
-    assert.equal(orgAward.idempotent, false);
-    assert.equal(orgAward.totalPoints, 25);
-
-    // Retrying with the same idempotencyKey returns the existing entry without double-crediting
-    const retry = await service.awardManualPoints(
-      {
-        recipientType: "user",
-        recipientId: STUDENT_ID,
-        amount: 25,
-        reason: "MANUAL_AWARD",
-        note: "Best Pitch",
-        eventId: EVENT_ID,
-        idempotencyKey: "pitch-1",
-      },
-      org
-    );
-    assert.equal(retry.idempotent, true);
-    assert.equal(db._store.ledger.length, 1);
-
-    // Admin awards points to a club
-    const clubAward = await service.awardManualPoints(
-      {
-        recipientType: "club",
-        recipientId: CLUB_ID,
-        amount: 100,
-        reason: "MANUAL_AWARD",
-        note: "Event Host Bonus",
-      },
-      admin
-    );
-    assert.equal(clubAward.totalPoints, 100);
-
-    // Admin reverses the student's award (append-only!)
-    const reversed = await service.reversePointsEntry(
-      orgAward.entry.id,
-      { note: "Wrong recipient" },
-      admin
-    );
-    assert.equal(reversed.reversal.amount, -25);
-    assert.equal(reversed.reversal.reason, "reversal");
-    assert.equal(reversed.totalPoints, 0);
-    assert.equal(db._store.ledger.length, 3); // original + club + reversal
-
-    // Cannot reverse the same entry twice or reverse a reversal
-    await assert.rejects(
-      service.reversePointsEntry(orgAward.entry.id, {}, admin),
-      (e) => e instanceof HttpError && e.statusCode === 409
-    );
-    await assert.rejects(
-      service.reversePointsEntry(reversed.reversal.id, {}, admin),
       (e) => e instanceof HttpError && e.statusCode === 409
     );
 
-    const clubHistory = await service.getClubPointsHistory(CLUB_ID, {
-      limit: 10,
-      offset: 0,
-    });
-    assert.equal(clubHistory.totalPoints, 100);
-    assert.equal(clubHistory.items.length, 1);
+    // Declare Top 3 with a winning 2-person team at Rank 1 (+60 each!), Rank 2 (+40), Rank 3 (+20)
+    const declared = await service.declareEventResults(
+      EVENT_ID,
+      validateDeclareResultsBody({
+        mode: "RANKED",
+        winners: [
+          { userIds: [STUDENT_1, STUDENT_2], teamName: "Binary Beasts", rank: 1 },
+          { userId: STUDENT_3, rank: 2 },
+          { userId: STUDENT_4, rank: 3 },
+        ],
+      }),
+      org
+    );
+    assert.equal(declared.awardsCount, 4);
+    assert.deepEqual(
+      declared.entries.map((e) => e.amount),
+      [60, 60, 40, 20]
+    );
+    assert.equal(
+      (await service.getUserPointsHistory(STUDENT_1)).totalPoints,
+      75 // 15 attendance + 60 winner bonus
+    );
+
+    // Second POST without PUT is rejected
+    await assert.rejects(
+      service.declareEventResults(
+        EVENT_ID,
+        validateDeclareResultsBody({ mode: "SOLO", winners: [{ userId: STUDENT_1 }] }),
+        org
+      ),
+      (e) => e instanceof HttpError && e.statusCode === 409
+    );
+
+    // Revise results to Solo Winner = STUDENT_3 (+90) via PUT -> reverses the 4 bonuses, keeps attendance intact
+    const revised = await service.reviseEventResults(
+      EVENT_ID,
+      validateDeclareResultsBody({ mode: "SOLO", winners: [{ userId: STUDENT_3 }] }),
+      admin
+    );
+    assert.equal(revised.reversedCount, 4);
+    assert.equal(revised.awardsCount, 1);
+    assert.equal(revised.entries[0].amount, 90);
+    assert.equal((await service.getUserPointsHistory(STUDENT_1)).totalPoints, 15);
+    assert.equal((await service.getUserPointsHistory(STUDENT_3)).totalPoints, 90);
   });
 
-  it("points.controller returns 201 on new award and 200 on idempotent replay", async () => {
-    let call = 0;
+  it("points.controller returns 201 on declareResults and 200 on reviseResults", async () => {
     const controller = createPointsController({
-      async awardManualPoints() {
-        call += 1;
-        return { entry: { id: "e1" }, idempotent: call > 1 };
+      async declareEventResults() {
+        return { awardsCount: 1, entries: [] };
+      },
+      async reviseEventResults() {
+        return { reversedCount: 1, awardsCount: 1, entries: [] };
       },
       async reversePointsEntry() {
         return { reversal: { id: "r1" } };
@@ -297,19 +421,15 @@ describe("points.service: manual awards, corrections, idempotency, and reversals
     };
 
     const req = {
+      params: { eventId: EVENT_ID },
       user: { id: ADMIN_ID, role: "ADMIN" },
-      body: {
-        recipientType: "user",
-        recipientId: STUDENT_ID,
-        amount: 10,
-        note: "Bonus",
-      },
+      body: { mode: "SOLO", winners: [{ userId: STUDENT_1 }] },
     };
 
-    await controller.awardPoints(req, res, () => {});
+    await controller.declareResults(req, res, () => {});
     assert.equal(res.statusCode, 201);
 
-    await controller.awardPoints(req, res, () => {});
+    await controller.reviseResults(req, res, () => {});
     assert.equal(res.statusCode, 200);
   });
 });

@@ -1,29 +1,20 @@
 import * as defaultLeaderboardService from "../services/leaderboard.service.js";
-import { validateLeaderboardQuery } from "../services/leaderboard.service.js";
+import { validateUuidParam } from "../validators/qr.validator.js";
+import {
+  validateAddClubBody,
+  validateEditClubPointsBody,
+  validateLeaderboardQuery,
+  validateRemoveClubBody,
+  validateTieOrderBody,
+} from "../validators/leaderboard.validator.js";
 
 /**
- * Creates the Leaderboard HTTP controller.
- * @param {Pick<typeof defaultLeaderboardService, "getStudentsLeaderboard" | "getClubsLeaderboard">} [leaderboardService]
+ * Creates the Club Leaderboard HTTP controller.
  */
 export function createLeaderboardController(
-  leaderboardService = defaultLeaderboardService
+  leaderboardService = defaultLeaderboardService.createLeaderboardService()
 ) {
   return {
-    async getStudents(req, res, next) {
-      try {
-        const { limit, offset } = validateLeaderboardQuery(req.query);
-        const currentUserId = req.user?.id ?? null;
-        const data = await leaderboardService.getStudentsLeaderboard({
-          limit,
-          offset,
-          currentUserId,
-        });
-        res.status(200).json({ success: true, data });
-      } catch (err) {
-        next(err);
-      }
-    },
-
     async getClubs(req, res, next) {
       try {
         const { limit, offset } = validateLeaderboardQuery(req.query);
@@ -36,10 +27,69 @@ export function createLeaderboardController(
         next(err);
       }
     },
+
+    async addClub(req, res, next) {
+      try {
+        const input = validateAddClubBody(req.body);
+        const data = await leaderboardService.addClub(input, req.user);
+        res.status(201).json({ success: true, data });
+      } catch (err) {
+        next(err);
+      }
+    },
+
+    async removeClub(req, res, next) {
+      try {
+        const clubId = validateUuidParam(req.params?.clubId, "clubId");
+        const { note } = validateRemoveClubBody(req.body);
+        const data = await leaderboardService.removeClub(clubId, { note }, req.user);
+        res.status(200).json({ success: true, data });
+      } catch (err) {
+        next(err);
+      }
+    },
+
+    async editClubPoints(req, res, next) {
+      try {
+        const clubId = validateUuidParam(req.params?.clubId, "clubId");
+        const input = validateEditClubPointsBody(req.body);
+        const data = await leaderboardService.editClubPoints(clubId, input, req.user);
+        res.status(200).json({ success: true, data });
+      } catch (err) {
+        next(err);
+      }
+    },
+
+    async reorderTiedClubs(req, res, next) {
+      try {
+        const input = validateTieOrderBody(req.body);
+        const data = await leaderboardService.reorderTiedClubs(input, req.user);
+        res.status(200).json({ success: true, data });
+      } catch (err) {
+        next(err);
+      }
+    },
+
+    async getAuditHistory(req, res, next) {
+      try {
+        const { limit, offset } = validateLeaderboardQuery(req.query);
+        const data = await leaderboardService.getAuditHistory(
+          { limit, offset },
+          req.user
+        );
+        res.status(200).json({ success: true, data });
+      } catch (err) {
+        next(err);
+      }
+    },
   };
 }
 
 const defaultController = createLeaderboardController();
 
-export const getStudentsLeaderboard = defaultController.getStudents;
 export const getClubsLeaderboard = defaultController.getClubs;
+export const addClub = defaultController.addClub;
+export const removeClub = defaultController.removeClub;
+export const editClubPoints = defaultController.editClubPoints;
+export const reorderTiedClubs = defaultController.reorderTiedClubs;
+export const getAuditHistory = defaultController.getAuditHistory;

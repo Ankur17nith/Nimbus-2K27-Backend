@@ -85,7 +85,7 @@ function makeFullFakeDb({ eventPoints = 50 } = {}) {
       {
         id: EVENT_ID,
         title: "Hackathon Kickoff",
-        points: eventPoints,
+        pointTier: "STANDARD",
         status: "PUBLISHED",
         createdById: ORGANIZER_ID,
         startTime: new Date(T0 - 60_000),
@@ -282,8 +282,8 @@ function makeFullFakeDb({ eventPoints = 50 } = {}) {
 }
 
 describe("points + device guard + live count + records integration", () => {
-  it("awards event points strictly once on successful scan and never on repeat scan", async () => {
-    const db = makeFullFakeDb({ eventPoints: 50 });
+  it("awards flat 15 attendance points strictly once on successful scan and never on repeat scan", async () => {
+    const db = makeFullFakeDb();
     const clock = { ms: T0, now: () => new Date(clock.ms) };
     const deps = { getDb: async () => db, now: clock.now, getConfig: () => CONFIG };
     const qr = createQrService(deps);
@@ -300,8 +300,8 @@ describe("points + device guard + live count + records integration", () => {
       userId: STUDENT_1,
       deviceId: "device-alpha-001",
     });
-    assert.equal(scanRes.pointsAwarded, 50);
-    assert.equal(scanRes.totalPoints, 50);
+    assert.equal(scanRes.pointsAwarded, 15);
+    assert.equal(scanRes.totalPoints, 15);
     assert.equal(db._store.ledger.length, 1);
     assert.equal(db._store.ledger[0].idempotencyKey, `attendance:${scanRes.attendance.id}`);
 
@@ -314,22 +314,6 @@ describe("points + device guard + live count + records integration", () => {
       (err) => err instanceof QrError && err.code === "ALREADY_MARKED"
     );
     assert.equal(db._store.ledger.length, 1);
-  });
-
-  it("skips ledger insert when event points is 0", async () => {
-    const db = makeFullFakeDb({ eventPoints: 0 });
-    const deps = { getDb: async () => db, now: () => new Date(T0), getConfig: () => CONFIG };
-    const qr = createQrService(deps);
-    const scanner = createQrScanService({
-      ...deps,
-      onAttendanceRecorded: awardAttendancePoints,
-    });
-
-    const started = await qr.startSession(EVENT_ID, { id: ORGANIZER_ID, role: "ORGANIZER" });
-    const scanRes = await scanner.scan({ payload: started.code.payload, userId: STUDENT_1 });
-    assert.equal(scanRes.pointsAwarded, 0);
-    assert.equal(db._store.attendances.length, 1);
-    assert.equal(db._store.ledger.length, 0);
   });
 
   it("blocks a second account from scanning on the same device for the same event", async () => {
@@ -436,10 +420,10 @@ describe("points + device guard + live count + records integration", () => {
       { limit: 10, offset: 0, search: "23BCS001" }
     );
     assert.equal(records.summary.totalAttendees, 2);
-    assert.equal(records.summary.totalPointsAwarded, 80);
+    assert.equal(records.summary.totalPointsAwarded, 30);
     assert.equal(records.items.length, 1);
     assert.equal(records.items[0].user.name, "Alice");
-    assert.equal(records.items[0].pointsAwarded, 40);
+    assert.equal(records.items[0].pointsAwarded, 15);
   });
 
   it("controller scan forwards deviceId only when provided", async () => {
@@ -533,62 +517,224 @@ describe("rateLimit.middleware", () => {
   });
 });
 
-describe("leaderboard.service & controller", () => {
-  it("assigns deterministic competition ranks with ties", () => {
+describe("leaderboard.service & controller (Club Leaderboard only)", () => {
+  it("assigns deterministic competition ranks and respects admin tieBreakOrder", () => {
     const ranked = rankEntries([
-      { id: "b", name: "Beta", totalPoints: 50 },
-      { id: "a", name: "Alpha", totalPoints: 50 },
-      { id: "c", name: "Gamma", totalPoints: 100 },
-      { id: "d", name: "Delta", totalPoints: 10 },
+      { id: "b", name: "Beta", totalPoints: 50, tieBreakOrder: 0 },
+      { id: "a", name: "Alpha", totalPoints: 50, tieBreakOrder: 1 },
+      { id: "c", name: "Gamma", totalPoints: 100, tieBreakOrder: 0 },
+      { id: "d", name: "Delta", totalPoints: 10, tieBreakOrder: 0 },
     ]);
 
     assert.deepEqual(
       ranked.map((r) => ({ id: r.id, rank: r.rank, pts: r.totalPoints })),
       [
         { id: "c", rank: 1, pts: 100 },
+        { id: "b", rank: 2, pts: 50 }, // Beta ordered before Alpha via tieBreakOrder
         { id: "a", rank: 2, pts: 50 },
-        { id: "b", rank: 2, pts: 50 },
         { id: "d", rank: 4, pts: 10 },
       ]
     );
   });
 
-  it("reflects attendance points on students leaderboard and supports clubs leaderboard", async () => {
-    const db = makeFullFakeDb({ eventPoints: 60 });
-    const deps = { getDb: async () => db, now: () => new Date(T0), getConfig: () => CONFIG };
-    const qr = createQrService(deps);
-    const scanner = createQrScanService({
-      ...deps,
-      onAttendanceRecorded: awardAttendancePoints,
-    });
+  it("allows admins to add/remove clubs, edit points, reorder tied clubs with audit log, and students to view", async () => {
+    const ADMIN_ID = "88888888-8888-4888-8888-888888888888";
+    const clubs = new Map([
+      [CLUB_1, { id: CLUB_1, name: "ACM", description: null, logoUrl: null, tieBreakOrder: 0, isActive: true, deletedAt: null }],
+      [CLUB_2, { id: CLUB_2, name: "Robotics", description: null, logoUrl: null, tieBreakOrder: 0, isActive: true, deletedAt: null }],
+    ]);
+    const ledger = [];
+    const audits = [];
+
+    const db = {
+      club: {
+        async findMany({ where }) {
+          return [...clubs.values()].filter((c) => {
+            if (where?.id?.in && !where.id.in.includes(c.id)) return false;
+            if (where?.isActive !== undefined && c.isActive !== where.isActive) return false;
+            if (where?.deletedAt === null && c.deletedAt !== null) return false;
+            return true;
+          });
+        },
+        async findUnique({ where }) {
+          if (where.id) return clubs.get(where.id) ?? null;
+          if (where.name) return [...clubs.values()].find((c) => c.name === where.name) ?? null;
+          return null;
+        },
+        async create({ data }) {
+          const id = "99999999-9999-4999-8999-999999999999";
+          const row = { id, deletedAt: null, ...data };
+          clubs.set(id, row);
+          return row;
+        },
+        async update({ where, data }) {
+          const updated = { ...clubs.get(where.id), ...data };
+          clubs.set(where.id, updated);
+          return updated;
+        },
+      },
+      pointsLedger: {
+        async groupBy({ where }) {
+          const totals = new Map();
+          for (const l of ledger) {
+            if (where?.clubId?.not === null && !l.clubId) continue;
+            totals.set(l.clubId, (totals.get(l.clubId) ?? 0) + l.amount);
+          }
+          return [...totals.entries()].map(([clubId, amount]) => ({
+            clubId,
+            _sum: { amount },
+          }));
+        },
+        async aggregate({ where }) {
+          const sum = ledger
+            .filter((l) => l.clubId === where.clubId)
+            .reduce((acc, l) => acc + l.amount, 0);
+          return { _sum: { amount: sum } };
+        },
+        async create({ data }) {
+          const row = { id: `pts-${ledger.length + 1}`, createdAt: new Date(T0), ...data };
+          ledger.push(row);
+          return row;
+        },
+      },
+      clubLeaderboardAudit: {
+        async create({ data }) {
+          const row = {
+            id: `aud-${audits.length + 1}`,
+            createdAt: new Date(T0 + audits.length * 1000),
+            ...data,
+          };
+          audits.push(row);
+          return row;
+        },
+        async findMany({ take = 20, skip = 0 }) {
+          return [...audits]
+            .reverse()
+            .slice(skip, skip + take)
+            .map((a) => ({
+              ...a,
+              club: { name: clubs.get(a.clubId)?.name ?? null },
+              admin: { id: ADMIN_ID, name: "Admin", email: "admin@nimbus.local" },
+            }));
+        },
+      },
+      async $transaction(fn) {
+        return fn(db);
+      },
+    };
+
     const leaderboard = createLeaderboardService({ getDb: async () => db, now: () => new Date(T0) });
+    const student = { id: STUDENT_1, role: "STUDENT" };
+    const admin = { id: ADMIN_ID, role: "ADMIN" };
 
-    const started = await qr.startSession(EVENT_ID, { id: ORGANIZER_ID, role: "ORGANIZER" });
-    await scanner.scan({ payload: started.code.payload, userId: STUDENT_2 });
+    // Student cannot modify leaderboard via service
+    await assert.rejects(
+      leaderboard.addClub({ name: "AI Club", initialPoints: 10 }, student),
+      (e) => e instanceof HttpError && e.statusCode === 403
+    );
+    await assert.rejects(
+      leaderboard.editClubPoints(CLUB_1, { points: 200 }, student),
+      (e) => e instanceof HttpError && e.statusCode === 403
+    );
 
-    // Club award directly in ledger
-    db._store.ledger.push({
-      id: "pts-club-1",
-      clubId: CLUB_2,
-      amount: 120,
-      reason: "MANUAL_AWARD",
-      createdAt: new Date(T0),
+    // Admin adds a new club with 100 points
+    const added = await leaderboard.addClub(
+      { name: "AI Club", initialPoints: 100, note: "New club" },
+      admin
+    );
+    assert.equal(added.club.totalPoints, 100);
+    assert.equal(added.audit.adminId, ADMIN_ID);
+
+    // Admin edits CLUB_2 to 100 points (now tied with AI Club!)
+    await leaderboard.editClubPoints(CLUB_2, { points: 100, note: "Bonus" }, admin);
+
+    // Admin manually orders tied clubs: Robotics (CLUB_2) before AI Club
+    await leaderboard.reorderTiedClubs(
+      { orderedClubIds: [CLUB_2, added.club.id], note: "Tie-break" },
+      admin
+    );
+
+    // Admin removes CLUB_1
+    await leaderboard.removeClub(CLUB_1, { note: "Inactive" }, admin);
+
+    // Student views updated leaderboard -> sees Robotics #1, AI Club #2, ACM removed
+    const board = await leaderboard.getClubsLeaderboard();
+    assert.deepEqual(
+      board.items.map((c) => ({ id: c.id, name: c.name, rank: c.rank, pts: c.totalPoints })),
+      [
+        { id: CLUB_2, name: "Robotics", rank: 1, pts: 100 },
+        { id: added.club.id, name: "AI Club", rank: 1, pts: 100 },
+      ]
+    );
+
+    // Audit log recorded which admin made each change and when
+    const history = await leaderboard.getAuditHistory({}, admin);
+    assert.equal(history.items.length, 5);
+    assert.ok(history.items.every((item) => item.adminId === ADMIN_ID && item.createdAt));
+  });
+
+  it("enforces 401/403 on leaderboard write endpoints and removes students leaderboard", async () => {
+    const { readFile } = await import("node:fs/promises");
+    const { requireAuth, requireRole } = await import("../src/middleware/auth.middleware.js");
+
+    const routesSrc = await readFile(
+      new URL("../src/routes/leaderboard.routes.js", import.meta.url),
+      "utf8"
+    );
+    // Students leaderboard route is removed
+    assert.doesNotMatch(routesSrc, /\/students/);
+
+    // Every write/audit route uses requireAuth and requireRole("ADMIN")
+    assert.match(routesSrc, /router\.post\(\s*"\/clubs",\s*requireAuth,\s*requireRole\("ADMIN"\)/);
+    assert.match(routesSrc, /router\.put\(\s*"\/clubs\/tie-order",\s*requireAuth,\s*requireRole\("ADMIN"\)/);
+    assert.match(routesSrc, /router\.get\(\s*"\/clubs\/audit",\s*requireAuth,\s*requireRole\("ADMIN"\)/);
+    assert.match(routesSrc, /router\.patch\(\s*"\/clubs\/:clubId\/points",\s*requireAuth,\s*requireRole\("ADMIN"\)/);
+    assert.match(routesSrc, /router\.delete\(\s*"\/clubs\/:clubId",\s*requireAuth,\s*requireRole\("ADMIN"\)/);
+
+    const runGuard = (headers = {}) => {
+      const req = {
+        get: (name) => headers[name.toLowerCase()] ?? undefined,
+      };
+      const res = {
+        statusCode: 200,
+        body: null,
+        status(c) {
+          this.statusCode = c;
+          return this;
+        },
+        json(b) {
+          this.body = b;
+          return this;
+        },
+      };
+      let nextCalled = false;
+      requireAuth(req, res, () => {
+        requireRole("ADMIN")(req, res, () => {
+          nextCalled = true;
+        });
+      });
+      return { res, nextCalled };
+    };
+
+    // Unauthenticated -> 401
+    const unauth = runGuard();
+    assert.equal(unauth.nextCalled, false);
+    assert.equal(unauth.res.statusCode, 401);
+
+    // Authenticated STUDENT -> 403
+    const studentAttempt = runGuard({
+      "x-dev-user-id": STUDENT_1,
+      "x-dev-user-role": "STUDENT",
     });
+    assert.equal(studentAttempt.nextCalled, false);
+    assert.equal(studentAttempt.res.statusCode, 403);
 
-    const studentsRes = await leaderboard.getStudentsLeaderboard({
-      currentUserId: STUDENT_1,
+    // Authenticated ADMIN -> allowed
+    const adminAttempt = runGuard({
+      "x-dev-user-id": ORGANIZER_ID,
+      "x-dev-user-role": "ADMIN",
     });
-    assert.equal(studentsRes.items[0].id, STUDENT_2);
-    assert.equal(studentsRes.items[0].totalPoints, 60);
-    assert.equal(studentsRes.items[0].rank, 1);
-    assert.equal(studentsRes.myRank.id, STUDENT_1);
-    assert.equal(studentsRes.myRank.rank, 2);
-
-    const clubsRes = await leaderboard.getClubsLeaderboard();
-    assert.equal(clubsRes.items[0].id, CLUB_2);
-    assert.equal(clubsRes.items[0].totalPoints, 120);
-    assert.equal(clubsRes.items[1].id, CLUB_1);
-    assert.equal(clubsRes.items[1].totalPoints, 0);
+    assert.equal(adminAttempt.nextCalled, true);
   });
 
   it("validates query params and controller responses", async () => {
@@ -596,9 +742,6 @@ describe("leaderboard.service & controller", () => {
     assert.throws(() => validateLeaderboardQuery({ offset: "-1" }), HttpError);
 
     const controller = createLeaderboardController({
-      async getStudentsLeaderboard(opts) {
-        return { mode: "students", ...opts };
-      },
       async getClubsLeaderboard(opts) {
         return { mode: "clubs", ...opts };
       },
@@ -617,9 +760,9 @@ describe("leaderboard.service & controller", () => {
       },
     };
 
-    await controller.getStudents({ query: { limit: "5" }, user: { id: STUDENT_1 } }, res, () => {});
+    await controller.getClubs({ query: { limit: "5" } }, res, () => {});
     assert.equal(res.statusCode, 200);
-    assert.equal(res.body.data.currentUserId, STUDENT_1);
+    assert.equal(res.body.data.mode, "clubs");
     assert.equal(res.body.data.limit, 5);
   });
 });

@@ -20,9 +20,9 @@ export function createAuthController(authService = defaultAuthService) {
      */
     async googleLogin(req, res, next) {
       try {
-        const { idToken } = validateGoogleLoginBody(req.body);
+        const { idToken, loginAs } = validateGoogleLoginBody(req.body);
         const userAgent = req.get?.("user-agent") ?? null;
-        const data = await authService.loginWithGoogle({ idToken, userAgent });
+        const data = await authService.loginWithGoogle({ idToken, loginAs, userAgent });
 
         noStore(res);
         res.status(200).json({ success: true, data });

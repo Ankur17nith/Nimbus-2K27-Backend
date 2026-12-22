@@ -21,7 +21,7 @@ function formatAdminEvent(event) {
     attendanceClosesAt: event.attendanceClosesAt
       ? event.attendanceClosesAt.toISOString()
       : null,
-    points: event.points ?? 0,
+    pointTier: String(event.pointTier ?? "STANDARD").toLowerCase(),
     status: event.status.toLowerCase(),
     clubId: event.clubId ?? null,
     createdById: event.createdById,
@@ -42,7 +42,7 @@ const ADMIN_EVENT_SELECT = {
   endTime: true,
   attendanceOpensAt: true,
   attendanceClosesAt: true,
-  points: true,
+  pointTier: true,
   status: true,
   clubId: true,
   createdById: true,

@@ -150,11 +150,11 @@ describe("adminEvents.validator", () => {
       title: " Workshop ",
       startTime: "2026-12-21T10:00:00.000Z",
       endTime: "2026-12-21T12:00:00.000Z",
-      points: 30,
+      pointTier: "small",
       clubId: CLUB_ID,
     });
     assert.equal(created.title, "Workshop");
-    assert.equal(created.points, 30);
+    assert.equal(created.pointTier, "SMALL");
 
     assert.throws(
       () =>
@@ -207,7 +207,7 @@ describe("adminEvents.service", () => {
         title: "Hack",
         startTime: "2026-12-21T10:00:00.000Z",
         endTime: "2026-12-21T12:00:00.000Z",
-        points: 50,
+        pointTier: "standard",
       }),
       org
     );
@@ -223,11 +223,11 @@ describe("adminEvents.service", () => {
     await service.assignOrganizer(created.id, ASSIGNED_ID, org);
     const { event: updated } = await service.updateEvent(
       created.id,
-      { title: "Hack 2.0", points: 75 },
+      { title: "Hack 2.0", pointTier: "FLAGSHIP" },
       assigned
     );
     assert.equal(updated.title, "Hack 2.0");
-    assert.equal(updated.points, 75);
+    assert.equal(updated.pointTier, "flagship");
 
     clockMs += 5000;
     const { event: published } = await service.publishEvent(created.id, org);

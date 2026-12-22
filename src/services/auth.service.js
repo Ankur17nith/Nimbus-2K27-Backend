@@ -49,6 +49,7 @@ const GOOGLE_FAILURE_MAP = Object.freeze({
 });
 
 function formatAuthUser(user) {
+  const roleUpper = String(user.role ?? "STUDENT").toUpperCase();
   return {
     id: user.id,
     email: user.email,
@@ -56,6 +57,7 @@ function formatAuthUser(user) {
     name: user.name,
     pictureUrl: user.pictureUrl ?? null,
     role: user.role,
+    redirectTo: roleUpper === "ADMIN" ? "admin_dashboard" : "student_home",
     lastLoginAt: user.lastLoginAt ? user.lastLoginAt.toISOString() : null,
   };
 }
@@ -113,9 +115,9 @@ export function createAuthService({
      * Verifies a Flutter Google Sign-In ID token, creates or updates the user
      * keyed by stable `googleSub`, and issues access + refresh tokens.
      *
-     * @param {{ idToken: string, userAgent?: string | null }} input
+     * @param {{ idToken: string, loginAs?: "student" | "admin", userAgent?: string | null }} input
      */
-    async loginWithGoogle({ idToken, userAgent = null }) {
+    async loginWithGoogle({ idToken, loginAs = "student", userAgent = null }) {
       const config = getConfig();
       if (config.googleClientIds.length === 0) {
         throw new AuthError(
@@ -219,6 +221,14 @@ export function createAuthService({
             },
             select: USER_AUTH_SELECT,
           });
+        }
+
+        if (loginAs === "admin" && String(user.role).toUpperCase() !== "ADMIN") {
+          throw new AuthError(
+            403,
+            "ADMIN_ACCESS_DENIED",
+            "Only admin accounts can sign in via Admin Login"
+          );
         }
 
         const { access, refresh, refreshExpiresAt } = issueSessionTokens(
