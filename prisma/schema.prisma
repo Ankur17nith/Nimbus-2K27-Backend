@@ -85,6 +85,7 @@ model User {
   id            String    @id @default(uuid()) @db.Uuid
   googleSub     String?   @unique @map("google_sub")
   email         String    @unique
+  passwordHash  String?   @map("password_hash")
   emailVerified Boolean   @default(false) @map("email_verified")
   name          String
   pictureUrl    String?   @map("picture_url")
@@ -95,17 +96,18 @@ model User {
   updatedAt     DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
   deletedAt     DateTime? @map("deleted_at") @db.Timestamptz(3)
 
-  studentProfile    StudentProfile?
-  refreshTokens     RefreshToken[]
-  memberships       ClubMembership[]
-  eventsCreated     Event[]          @relation("EventCreator")
-  organizerOf       EventOrganizer[] @relation("OrganizerUser")
-  organizersAdded   EventOrganizer[] @relation("OrganizerAssigner")
-  qrSessionsCreated QrSession[]      @relation("QrCreator")
-  qrSessionsRevoked QrSession[]      @relation("QrRevoker")
-  attendances       Attendance[]
-  pointsReceived    PointsLedger[]   @relation("LedgerRecipient")
-  pointsAwarded     PointsLedger[]   @relation("LedgerAwarder")
+  studentProfile      StudentProfile?
+  refreshTokens       RefreshToken[]
+  memberships         ClubMembership[]
+  eventsCreated       Event[]            @relation("EventCreator")
+  organizerOf         EventOrganizer[]   @relation("OrganizerUser")
+  organizersAdded     EventOrganizer[]   @relation("OrganizerAssigner")
+  qrSessionsCreated   QrSession[]        @relation("QrCreator")
+  qrSessionsRevoked   QrSession[]        @relation("QrRevoker")
+  attendances         Attendance[]
+  pointsReceived      PointsLedger[]     @relation("LedgerRecipient")
+  pointsAwarded       PointsLedger[]     @relation("LedgerAwarder")
+  clubRankingsUpdated EventClubRanking[] @relation("RankingUpdater")
 
   @@map("users")
 }
@@ -125,13 +127,13 @@ model StudentProfile {
 }
 
 model RefreshToken {
-  id         String    @id @default(uuid()) @db.Uuid
-  userId     String    @map("user_id") @db.Uuid
-  tokenHash  String    @unique @map("token_hash")
-  expiresAt  DateTime  @map("expires_at") @db.Timestamptz(3)
-  revokedAt  DateTime? @map("revoked_at") @db.Timestamptz(3)
-  userAgent  String?   @map("user_agent")
-  createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @map("user_id") @db.Uuid
+  tokenHash String    @unique @map("token_hash")
+  expiresAt DateTime  @map("expires_at") @db.Timestamptz(3)
+  revokedAt DateTime? @map("revoked_at") @db.Timestamptz(3)
+  userAgent String?   @map("user_agent")
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
@@ -152,9 +154,9 @@ model Club {
   updatedAt   DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
   deletedAt   DateTime? @map("deleted_at") @db.Timestamptz(3)
 
-  memberships ClubMembership[]
-  events      Event[]
-  points      PointsLedger[]
+  memberships   ClubMembership[]
+  events        Event[]
+  eventRankings EventClubRanking[]
 
   @@map("clubs")
 }
@@ -205,12 +207,13 @@ model Event {
   createdAt          DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt          DateTime    @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  club      Club?            @relation(fields: [clubId], references: [id], onDelete: SetNull)
-  createdBy User             @relation("EventCreator", fields: [createdById], references: [id], onDelete: Restrict)
-  organizers    EventOrganizer[]
-  qrSessions    QrSession[]
-  attendances   Attendance[]
-  pointsLedger  PointsLedger[]
+  club         Club?              @relation(fields: [clubId], references: [id], onDelete: SetNull)
+  createdBy    User               @relation("EventCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  organizers   EventOrganizer[]
+  qrSessions   QrSession[]
+  attendances  Attendance[]
+  pointsLedger PointsLedger[]
+  clubRankings EventClubRanking[]
 
   @@index([status, startTime, id]) // issue 3: (status, start_time) + id for stable cursor paging
   @@index([createdById])
@@ -233,6 +236,26 @@ model EventOrganizer {
   @@map("event_organizers")
 }
 
+// Per-event club leaderboard (ranking only, no points, no overall club board)
+model EventClubRanking {
+  id          String   @id @default(uuid()) @db.Uuid
+  eventId     String   @map("event_id") @db.Uuid
+  clubId      String   @map("club_id") @db.Uuid
+  rank        Int
+  updatedById String   @map("updated_by_id") @db.Uuid
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  event     Event @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  club      Club  @relation(fields: [clubId], references: [id], onDelete: Restrict)
+  updatedBy User  @relation("RankingUpdater", fields: [updatedById], references: [id], onDelete: Restrict)
+
+  @@unique([eventId, clubId])
+  @@unique([eventId, rank])
+  @@index([eventId, rank])
+  @@map("event_club_rankings")
+}
+
 // ---------------------------------------------------------------- QR + attendance
 
 model QrSession {
@@ -245,9 +268,9 @@ model QrSession {
   revokedAt   DateTime? @map("revoked_at") @db.Timestamptz(3)
   revokedById String?   @map("revoked_by_id") @db.Uuid
 
-  event     Event        @relation(fields: [eventId], references: [id], onDelete: Restrict)
-  createdBy User         @relation("QrCreator", fields: [createdById], references: [id], onDelete: Restrict)
-  revokedBy User?        @relation("QrRevoker", fields: [revokedById], references: [id], onDelete: Restrict)
+  event       Event        @relation(fields: [eventId], references: [id], onDelete: Restrict)
+  createdBy   User         @relation("QrCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  revokedBy   User?        @relation("QrRevoker", fields: [revokedById], references: [id], onDelete: Restrict)
   attendances Attendance[]
 
   @@index([eventId, expiresAt])
@@ -262,9 +285,9 @@ model Attendance {
   deviceHash  String?  @map("device_hash")
   markedAt    DateTime @default(now()) @map("marked_at") @db.Timestamptz(3)
 
-  event     Event       @relation(fields: [eventId], references: [id], onDelete: Restrict)
-  user      User        @relation(fields: [userId], references: [id], onDelete: Restrict)
-  qrSession QrSession   @relation(fields: [qrSessionId], references: [id], onDelete: Restrict)
+  event     Event          @relation(fields: [eventId], references: [id], onDelete: Restrict)
+  user      User           @relation(fields: [userId], references: [id], onDelete: Restrict)
+  qrSession QrSession      @relation(fields: [qrSessionId], references: [id], onDelete: Restrict)
   points    PointsLedger[]
 
   @@unique([eventId, userId]) // DB-level duplicate-scan guard
@@ -276,11 +299,10 @@ model Attendance {
 
 // ---------------------------------------------------------------- points
 
-// Append-only. Never UPDATE or DELETE rows; corrections are new negative rows.
+// Student-only, append-only. Never UPDATE or DELETE rows; corrections are new negative rows.
 model PointsLedger {
   id              String       @id @default(uuid()) @db.Uuid
-  userId          String?      @map("user_id") @db.Uuid
-  clubId          String?      @map("club_id") @db.Uuid
+  userId          String       @map("user_id") @db.Uuid
   amount          Int
   reason          PointsReason
   note            String?
@@ -292,16 +314,14 @@ model PointsLedger {
   createdAt       DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
 
   // Issue 4: explicit ON DELETE RESTRICT on every FK into history tables.
-  user         User?         @relation("LedgerRecipient", fields: [userId], references: [id], onDelete: Restrict)
-  club         Club?         @relation(fields: [clubId], references: [id], onDelete: Restrict)
-  event        Event?        @relation(fields: [eventId], references: [id], onDelete: Restrict)
-  attendance   Attendance?   @relation(fields: [attendanceId], references: [id], onDelete: Restrict)
-  awardedBy    User?         @relation("LedgerAwarder", fields: [awardedById], references: [id], onDelete: Restrict)
+  user          User          @relation("LedgerRecipient", fields: [userId], references: [id], onDelete: Restrict)
+  event         Event?        @relation(fields: [eventId], references: [id], onDelete: Restrict)
+  attendance    Attendance?   @relation(fields: [attendanceId], references: [id], onDelete: Restrict)
+  awardedBy     User?         @relation("LedgerAwarder", fields: [awardedById], references: [id], onDelete: Restrict)
   reversesEntry PointsLedger? @relation("LedgerReversal", fields: [reversesEntryId], references: [id], onDelete: Restrict)
-  reversedBy   PointsLedger? @relation("LedgerReversal")
+  reversedBy    PointsLedger? @relation("LedgerReversal")
 
   @@index([userId, createdAt(sort: Desc)])
-  @@index([clubId, createdAt(sort: Desc)])
   @@index([eventId]) // issue 6
   @@index([attendanceId])
   @@map("points_ledger")
