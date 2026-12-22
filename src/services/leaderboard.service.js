@@ -89,16 +89,20 @@ export function createLeaderboardService({
   now = () => new Date(),
 } = {}) {
   async function getClubPointsSum(db, clubId) {
-    const res = await db.pointsLedger.aggregate({
-      where: { clubId },
-      _sum: { amount: true },
+    const rows = await db.clubLeaderboardAudit.findMany({
+      where: { clubId, newPoints: { not: null } },
+      orderBy: { createdAt: "desc" },
+      select: { clubId: true, newPoints: true },
     });
-    return res._sum?.amount ?? 0;
+    const match = rows.find(
+      (r) => (r.clubId ?? clubId) === clubId && typeof r.newPoints === "number"
+    );
+    return match?.newPoints ?? 0;
   }
 
   return {
     /**
-     * Clubs leaderboard aggregated from PointsLedger, ordered by points and tieBreakOrder.
+     * Clubs leaderboard aggregated from ClubLeaderboardAudit, ordered by points and tieBreakOrder.
      * @param {{ limit?: number, offset?: number }} [options]
      */
     async getClubsLeaderboard({
@@ -108,7 +112,7 @@ export function createLeaderboardService({
       const db = await getDb();
       const currentTime = now();
 
-      const [clubs, sums] = await Promise.all([
+      const [clubs, audits] = await Promise.all([
         db.club.findMany({
           where: { isActive: true, deletedAt: null },
           select: {
@@ -118,16 +122,19 @@ export function createLeaderboardService({
             tieBreakOrder: true,
           },
         }),
-        db.pointsLedger.groupBy({
-          by: ["clubId"],
-          where: { clubId: { not: null } },
-          _sum: { amount: true },
+        db.clubLeaderboardAudit.findMany({
+          where: { newPoints: { not: null } },
+          orderBy: { createdAt: "desc" },
+          select: { clubId: true, newPoints: true },
         }),
       ]);
 
-      const pointsByClub = new Map(
-        sums.map((row) => [row.clubId, row._sum?.amount ?? 0])
-      );
+      const pointsByClub = new Map();
+      for (const row of audits) {
+        if (typeof row.newPoints === "number" && !pointsByClub.has(row.clubId)) {
+          pointsByClub.set(row.clubId, row.newPoints);
+        }
+      }
 
       const ranked = rankEntries(
         clubs.map((c) => ({
@@ -187,18 +194,6 @@ export function createLeaderboardService({
             tieBreakOrder: true,
           },
         });
-
-        if (input.initialPoints > 0) {
-          await tx.pointsLedger.create({
-            data: {
-              clubId: club.id,
-              amount: input.initialPoints,
-              reason: "CORRECTION",
-              note: input.note ?? `Initial club points for ${club.name}`,
-              awardedById: actor.id,
-            },
-          });
-        }
 
         const audit = await tx.clubLeaderboardAudit.create({
           data: {
@@ -315,19 +310,6 @@ export function createLeaderboardService({
 
       const result = await db.$transaction(async (tx) => {
         const previousPoints = await getClubPointsSum(tx, clubId);
-        const delta = points - previousPoints;
-
-        if (delta !== 0) {
-          await tx.pointsLedger.create({
-            data: {
-              clubId,
-              amount: delta,
-              reason: "CORRECTION",
-              note: note ?? `Admin leaderboard points adjustment (${previousPoints} -> ${points})`,
-              awardedById: actor.id,
-            },
-          });
-        }
 
         const audit = await tx.clubLeaderboardAudit.create({
           data: {

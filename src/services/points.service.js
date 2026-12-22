@@ -121,7 +121,6 @@ function formatLedgerEntry(row) {
 const LEDGER_ENTRY_SELECT = {
   id: true,
   userId: true,
-  clubId: true,
   amount: true,
   reason: true,
   note: true,

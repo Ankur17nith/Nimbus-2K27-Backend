@@ -175,7 +175,6 @@ model Club {
 
   memberships       ClubMembership[]
   events            Event[]
-  points            PointsLedger[]
   leaderboardAudits ClubLeaderboardAudit[]
   eventRankings     EventClubRanking[]
 

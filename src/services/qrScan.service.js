@@ -129,7 +129,7 @@ export function createQrScanService({
             select: {
               id: true,
               title: true,
-              points: true,
+              pointTier: true,
               status: true,
               startTime: true,
               endTime: true,

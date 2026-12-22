@@ -377,7 +377,7 @@ export function createQrService({
 
       const event = await loadEventForActor(db, eventId, actor, {
         title: true,
-        points: true,
+        pointTier: true,
       });
 
       const where = {
