@@ -1,7 +1,14 @@
 import "dotenv/config";
 import { prisma } from "../src/lib/prisma.js";
+import { hashPassword } from "../src/utils/password.js";
+
+// Dev-only password for every seeded account (override with SEED_PASSWORD).
+export const DEFAULT_SEED_PASSWORD = "Nimbus#Dev2K27";
 
 async function seedUsers() {
+  const passwordHash = await hashPassword(
+    process.env.SEED_PASSWORD || DEFAULT_SEED_PASSWORD
+  );
   const adminEmail =
     process.env.POINTS_ADMIN_EMAIL || "admin@nimbus.local";
 
@@ -14,7 +21,7 @@ async function seedUsers() {
     },
     create: {
       email: adminEmail,
-      passwordHash: "dev-only-replace-before-prod",
+      passwordHash,
       emailVerified: true,
       name: "Nimbus Points Admin",
       role: "ADMIN",
@@ -27,7 +34,7 @@ async function seedUsers() {
     update: { role: "ORGANIZER", isActive: true },
     create: {
       email: "organizer@nimbus.local",
-      passwordHash: "dev-only-replace-before-prod",
+      passwordHash,
       emailVerified: true,
       name: "Event Organizer",
       role: "ORGANIZER",
@@ -40,7 +47,7 @@ async function seedUsers() {
     update: { role: "STUDENT", isActive: true },
     create: {
       email: "student1@nimbus.local",
-      passwordHash: "dev-only-replace-before-prod",
+      passwordHash,
       emailVerified: true,
       name: "Aarav Sharma",
       role: "STUDENT",
@@ -61,7 +68,7 @@ async function seedUsers() {
     update: { role: "STUDENT", isActive: true },
     create: {
       email: "student2@nimbus.local",
-      passwordHash: "dev-only-replace-before-prod",
+      passwordHash,
       emailVerified: true,
       name: "Diya Verma",
       role: "STUDENT",

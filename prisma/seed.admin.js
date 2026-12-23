@@ -1,5 +1,7 @@
 import "dotenv/config";
 import { prisma } from "../src/lib/prisma.js";
+import { MAX_PASSWORD_LENGTH } from "../src/utils/password.js";
+import { hashPassword } from "../src/utils/password.js";
 
 /**
  * Seeds or promotes an ADMIN account using environment variables.
@@ -8,6 +10,7 @@ import { prisma } from "../src/lib/prisma.js";
  * Required env vars:
  *   ADMIN_EMAIL=admin@example.com
  * Optional env vars:
+ *   ADMIN_PASSWORD="at-least-12-characters"   (email sign-in; stored only as a scrypt hash)
  *   ADMIN_NAME="Nimbus Admin"
  *   ADMIN_GOOGLE_SUB="google-sub-..."
  */
@@ -16,6 +19,12 @@ async function main() {
   if (!email) {
     throw new Error("ADMIN_EMAIL environment variable is required to seed an admin");
   }
+
+  const password = process.env.ADMIN_PASSWORD ?? "";
+  if (password !== "" && (password.length < 12 || password.length > MAX_PASSWORD_LENGTH)) {
+    throw new Error(`ADMIN_PASSWORD must be 12-${MAX_PASSWORD_LENGTH} characters`);
+  }
+  const passwordHash = password ? await hashPassword(password) : null;
 
   const name = process.env.ADMIN_NAME?.trim() || "Nimbus Admin";
   const googleSub = process.env.ADMIN_GOOGLE_SUB?.trim() || null;
@@ -26,6 +35,7 @@ async function main() {
       role: "ADMIN",
       isActive: true,
       deletedAt: null,
+      ...(passwordHash ? { passwordHash } : {}),
       ...(googleSub ? { googleSub } : {}),
     },
     create: {
@@ -34,6 +44,7 @@ async function main() {
       role: "ADMIN",
       emailVerified: true,
       isActive: true,
+      ...(passwordHash ? { passwordHash } : {}),
       ...(googleSub ? { googleSub } : {}),
     },
     select: {

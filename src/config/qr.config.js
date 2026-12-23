@@ -22,7 +22,7 @@ function readInteger(raw, name, fallback) {
  * Loads and validates the dynamic-QR settings.
  *
  *  QR_SIGNING_SECRET      required, >= 32 chars, never commit it
- *  QR_ROTATION_SECONDS    how often the code on screen changes (default 20)
+ *  QR_ROTATION_SECONDS    how often the code on screen changes (default 10)
  *  QR_GRACE_SECONDS       extra time an old code is still accepted (default 5)
  *
  * The grace period may not exceed the rotation period, which guarantees at most

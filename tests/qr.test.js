@@ -347,9 +347,9 @@ describe("qr.config", () => {
 
   it("applies defaults", () => {
     const cfg = loadQrConfig(base);
-    assert.equal(cfg.rotationSeconds, 20);
+    assert.equal(cfg.rotationSeconds, 10);
     assert.equal(cfg.graceSeconds, 5);
-    assert.equal(cfg.rotationMs, 20_000);
+    assert.equal(cfg.rotationMs, 10_000);
     assert.equal(cfg.graceMs, 5_000);
   });
 

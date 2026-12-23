@@ -1,12 +1,14 @@
 import * as defaultAuthService from "../services/auth.service.js";
 import {
+  validateEmailLoginBody,
   validateGoogleLoginBody,
   validateRefreshTokenBody,
+  validateRegisterBody,
 } from "../validators/auth.validator.js";
 
 /**
  * Creates the Auth HTTP controller (Member 3).
- * @param {Pick<typeof defaultAuthService, "loginWithGoogle" | "refreshSession" | "logout" | "logoutAll" | "getMe">} [authService]
+ * @param {Pick<typeof defaultAuthService, "loginWithGoogle" | "registerWithEmail" | "loginWithEmail" | "refreshSession" | "logout" | "logoutAll" | "getMe">} [authService]
  */
 export function createAuthController(authService = defaultAuthService) {
   function noStore(res) {
@@ -23,6 +25,40 @@ export function createAuthController(authService = defaultAuthService) {
         const { idToken, loginAs } = validateGoogleLoginBody(req.body);
         const userAgent = req.get?.("user-agent") ?? null;
         const data = await authService.loginWithGoogle({ idToken, loginAs, userAgent });
+
+        noStore(res);
+        res.status(200).json({ success: true, data });
+      } catch (err) {
+        next(err);
+      }
+    },
+
+    /**
+     * POST /api/v1/auth/register
+     * Email sign-up. Returns access + refresh tokens (201).
+     */
+    async register(req, res, next) {
+      try {
+        const input = validateRegisterBody(req.body);
+        const userAgent = req.get?.("user-agent") ?? null;
+        const data = await authService.registerWithEmail({ ...input, userAgent });
+
+        noStore(res);
+        res.status(201).json({ success: true, data });
+      } catch (err) {
+        next(err);
+      }
+    },
+
+    /**
+     * POST /api/v1/auth/login
+     * Email sign-in. Returns access + refresh tokens.
+     */
+    async login(req, res, next) {
+      try {
+        const input = validateEmailLoginBody(req.body);
+        const userAgent = req.get?.("user-agent") ?? null;
+        const data = await authService.loginWithEmail({ ...input, userAgent });
 
         noStore(res);
         res.status(200).json({ success: true, data });
@@ -102,6 +138,8 @@ export function createAuthController(authService = defaultAuthService) {
 const defaultController = createAuthController();
 
 export const googleLogin = defaultController.googleLogin;
+export const register = defaultController.register;
+export const login = defaultController.login;
 export const refresh = defaultController.refresh;
 export const logout = defaultController.logout;
 export const logoutAll = defaultController.logoutAll;

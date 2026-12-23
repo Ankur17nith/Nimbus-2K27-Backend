@@ -103,10 +103,97 @@ paths:
         "200":
           description: Service healthy
 
+  /auth/register:
+    post:
+      tags: [Auth]
+      summary: Email sign-up (creates a STUDENT account and signs it in)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password, name]
+              properties:
+                email:
+                  type: string
+                  format: email
+                password:
+                  type: string
+                  minLength: 8
+                  maxLength: 128
+                name:
+                  type: string
+                  maxLength: 100
+      responses:
+        "201":
+          description: Account created and signed in
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    $ref: "#/components/schemas/AuthSessionResponse"
+        "400":
+          description: Invalid email, password length, or name
+        "403":
+          description: Reserved admin email (RESERVED_EMAIL) or disallowed domain (DISALLOWED_EMAIL_DOMAIN)
+        "409":
+          description: Email already registered (EMAIL_ALREADY_REGISTERED)
+        "429":
+          description: Too many requests
+
+  /auth/login:
+    post:
+      tags: [Auth]
+      summary: Email sign-in
+      description: |
+        Unknown email and wrong password both return the same 401 INVALID_CREDENTIALS.
+        Send `loginAs: "admin"` from the Admin Login screen; non-admin accounts get 403 ADMIN_ACCESS_DENIED.
+        10 attempts per email per 15 minutes.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email:
+                  type: string
+                  format: email
+                password:
+                  type: string
+                loginAs:
+                  type: string
+                  enum: [student, admin]
+                  default: student
+      responses:
+        "200":
+          description: Authenticated session
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    $ref: "#/components/schemas/AuthSessionResponse"
+        "401":
+          description: Invalid email or password (INVALID_CREDENTIALS)
+        "403":
+          description: Inactive account (USER_INACTIVE) or not an admin (ADMIN_ACCESS_DENIED)
+        "429":
+          description: Too many attempts
+
   /auth/google:
     post:
       tags: [Auth]
-      summary: Sign in with Google ID token
+      summary: Sign in with Google ID token (disabled until GOOGLE_CLIENT_IDS is set)
       requestBody:
         required: true
         content:

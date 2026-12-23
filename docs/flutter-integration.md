@@ -14,17 +14,20 @@ All responses follow a consistent JSON envelope:
 
 ---
 
-## 1. Authentication (Google Sign-In + Token Refresh)
+## 1. Authentication (Email Sign-In + Token Refresh)
 
-1. Use `google_sign_in` in Flutter to obtain `googleAuthentication.idToken`.
-2. Send it to the backend:
-   `POST /auth/google` with `{ "idToken": "<google_id_token>" }`.
+Email sign-in is the active method. Google sign-in stays in the API but answers `503` until the backend sets `GOOGLE_CLIENT_IDS`.
+
+1. **Sign up:** `POST /auth/register` with `{ "email", "password" (8-128 chars), "name" }` returns `201` and a session (same shape as login). Errors: `409 EMAIL_ALREADY_REGISTERED`, `403 RESERVED_EMAIL` (admin addresses), `403 DISALLOWED_EMAIL_DOMAIN`.
+2. **Sign in:** `POST /auth/login` with `{ "email", "password" }`. From the Admin Login screen also send `"loginAs": "admin"`; non-admins get `403 ADMIN_ACCESS_DENIED`. Wrong email or password is always `401 INVALID_CREDENTIALS` (same message for both). After 10 failed attempts for one email the API answers `429` for 15 minutes.
+3. Use `user.redirectTo` (`student_home` or `admin_dashboard`) to pick the first screen.
+   (Google, when enabled: `POST /auth/google` with `{ "idToken": "<google_id_token>" }`.)
 3. Store `accessToken` (in memory / secure storage) and `refreshToken` (in `flutter_secure_storage`).
 4. Attach `Authorization: Bearer <accessToken>` on authenticated requests.
 5. **Token Refresh:** When any API returns `401` with `code: "ACCESS_TOKEN_EXPIRED"`, call:
    `POST /auth/refresh` with `{ "refreshToken": "<stored_refresh_token>" }`.
    * Save **both** the new `accessToken` and the **new** `refreshToken` (tokens rotate on every refresh; replaying an old refresh token revokes all sessions).
-   * If `/auth/refresh` returns `401`, clear local tokens and navigate back to the Google Sign-In screen.
+   * If `/auth/refresh` returns `401`, clear local tokens and navigate back to the sign-in screen.
 6. **Logout:** Call `POST /auth/logout` with `{ "refreshToken": "<stored_refresh_token>" }`, then delete local tokens.
 
 ---
