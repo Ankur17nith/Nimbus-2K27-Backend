@@ -27,6 +27,7 @@ export function createAuthController(authService = defaultAuthService) {
           ...input,
           ...(withUser ? { userId: req.user?.id } : {}),
           userAgent: req.get?.("user-agent") ?? null,
+          clientIp: req.ip ?? null,
         });
         noStore(res);
         res.status(200).json({ success: true, data });

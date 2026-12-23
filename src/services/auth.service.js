@@ -80,6 +80,7 @@ const USER_AUTH_SELECT = {
   pictureUrl: true,
   role: true,
   isActive: true,
+  tokenVersion: true,
   deletedAt: true,
   lastLoginAt: true,
 };
@@ -106,51 +107,159 @@ export function createAuthService({
   const invalidCode = () => new AuthError(400, "INVALID_CODE", "Invalid or expired code");
   const hashCode = (userId, purpose, code) =>
     createHmac("sha256", getConfig().accessSecret).update(`${userId}:${purpose}:${code}`).digest("hex");
+  const guessBuckets = new Map();
 
-  /** Stores and sends a new code, at most once a minute and 5 times an hour. */
+  function getGuessBucket(key, codeHash, currentTime) {
+    const bucket = guessBuckets.get(key);
+    if (!bucket || bucket.codeHash !== codeHash || bucket.expiresAt <= currentTime) {
+      return null;
+    }
+    return bucket;
+  }
+
+  function recordFailedGuess(key, codeHash, expiresAt, purpose) {
+    if (guessBuckets.size > 10_000) guessBuckets.clear();
+    const prev = guessBuckets.get(key);
+    const count = prev && prev.codeHash === codeHash ? prev.count + 1 : 1;
+    guessBuckets.set(key, { codeHash, count, expiresAt });
+    if (count >= CODE_MAX_ATTEMPTS && purpose === "reset") {
+      console.warn(`Password reset attempts limit reached for ${key}`);
+    }
+  }
+
+  /** Stores and sends a new code atomically, at most once a minute and 5 times an hour. */
   async function issueCode(db, user, purpose, currentTime, { background = false } = {}) {
     const where = { userId_purpose: { userId: user.id, purpose } };
     const prev = await db.emailCode.findUnique({ where });
-    const sameWindow = prev && currentTime - prev.windowStartedAt < CODE_WINDOW_MS;
-    if (prev && currentTime - prev.sentAt < CODE_COOLDOWN_MS) return;
-    if (sameWindow && prev.sendsInWindow >= CODE_MAX_SENDS) return;
+    const cooldownCutoff = new Date(currentTime.getTime() - CODE_COOLDOWN_MS);
+    const windowCutoff = new Date(currentTime.getTime() - CODE_WINDOW_MS);
 
     const code = String(randomInt(0, 1_000_000)).padStart(6, "0");
-    const data = {
-      codeHash: hashCode(user.id, purpose, code),
-      expiresAt: new Date(currentTime.getTime() + CODE_TTL_MS),
-      attempts: 0,
-      sentAt: currentTime,
-      windowStartedAt: sameWindow ? prev.windowStartedAt : currentTime,
-      sendsInWindow: sameWindow ? prev.sendsInWindow + 1 : 1,
+    const codeHash = hashCode(user.id, purpose, code);
+    const expiresAt = new Date(currentTime.getTime() + CODE_TTL_MS);
+
+    if (!prev) {
+      try {
+        await db.emailCode.create({
+          data: {
+            userId: user.id,
+            purpose,
+            codeHash,
+            expiresAt,
+            attempts: 0,
+            sentAt: currentTime,
+            windowStartedAt: currentTime,
+            sendsInWindow: 1,
+          },
+        });
+      } catch (err) {
+        if (err?.code === "P2002") return;
+        throw err;
+      }
+    } else {
+      const newWindow = await db.emailCode.updateMany({
+        where: {
+          userId: user.id,
+          purpose,
+          windowStartedAt: { lte: windowCutoff },
+          sentAt: { lte: cooldownCutoff },
+        },
+        data: {
+          codeHash,
+          expiresAt,
+          attempts: 0,
+          sentAt: currentTime,
+          windowStartedAt: currentTime,
+          sendsInWindow: 1,
+        },
+      });
+      if (newWindow.count === 0) {
+        const sameWindow = await db.emailCode.updateMany({
+          where: {
+            userId: user.id,
+            purpose,
+            windowStartedAt: { gt: windowCutoff },
+            sentAt: { lte: cooldownCutoff },
+            sendsInWindow: { lt: CODE_MAX_SENDS },
+          },
+          data: {
+            codeHash,
+            expiresAt,
+            attempts: 0,
+            sentAt: currentTime,
+            sendsInWindow: { increment: 1 },
+          },
+        });
+        if (sameWindow.count === 0) return;
+      }
+    }
+
+    const undoClaim = async () => {
+      if (!prev) {
+        await db.emailCode.deleteMany({
+          where: { userId: user.id, purpose, sentAt: currentTime },
+        });
+      } else {
+        await db.emailCode.updateMany({
+          where: { userId: user.id, purpose, sentAt: currentTime },
+          data: {
+            codeHash: prev.codeHash,
+            expiresAt: prev.expiresAt,
+            attempts: prev.attempts,
+            sentAt: prev.sentAt,
+            windowStartedAt: prev.windowStartedAt,
+            sendsInWindow: prev.sendsInWindow,
+          },
+        });
+      }
     };
-    await db.emailCode.upsert({ where, create: { userId: user.id, purpose, ...data }, update: data });
 
     const sending = sendCode({ to: user.email, code, purpose });
     // Not awaited for "forgot"/"resend", so response time does not reveal the account.
-    if (background) sending.catch((err) => console.error("Email send failed:", err.message));
-    else await sending;
+    if (background) {
+      sending.catch(async (err) => {
+        console.error("Email send failed:", err.message);
+        await undoClaim().catch(() => {});
+      });
+    } else {
+      try {
+        await sending;
+      } catch (err) {
+        await undoClaim().catch(() => {});
+        throw err;
+      }
+    }
   }
 
-  /** Uses up a code, or throws. Each code allows CODE_MAX_ATTEMPTS guesses. */
-  async function consumeCode(db, userId, purpose, code, currentTime) {
-    const counted = await db.emailCode.updateMany({
-      where: { userId, purpose, expiresAt: { gt: currentTime }, attempts: { lt: CODE_MAX_ATTEMPTS } },
-      data: { attempts: { increment: 1 } },
+  /** Uses up a code, or throws. Limits guesses per source so strangers cannot lock out the owner. */
+  async function consumeCode(db, userId, purpose, code, currentTime, clientIp = null) {
+    const row = await db.emailCode.findUnique({
+      where: { userId_purpose: { userId, purpose } },
+      select: { codeHash: true, expiresAt: true },
     });
-    if (counted.count === 0) throw invalidCode();
+    if (!row || row.expiresAt <= currentTime) throw invalidCode();
+
+    const bucketKey = `${userId}:${purpose}:${clientIp ?? "default"}`;
+    const bucket = getGuessBucket(bucketKey, row.codeHash, currentTime);
+    if (bucket && bucket.count >= CODE_MAX_ATTEMPTS) throw invalidCode();
+
     // Expiring the row (not deleting it) keeps the hourly send count.
     const used = await db.emailCode.updateMany({
       where: { userId, purpose, codeHash: hashCode(userId, purpose, code), expiresAt: { gt: currentTime } },
       data: { expiresAt: currentTime },
     });
-    if (used.count === 0) throw invalidCode();
+    if (used.count === 0) {
+      recordFailedGuess(bucketKey, row.codeHash, row.expiresAt, purpose);
+      throw invalidCode();
+    }
+    guessBuckets.delete(bucketKey);
   }
 
   function issueSessionTokens(user, config, currentTime) {
     const access = signAccessToken({
       sub: user.id,
       role: user.role,
+      tokenVersion: user.tokenVersion ?? 0,
       secret: config.accessSecret,
       expiresInSeconds: config.accessExpiresSeconds,
       issuer: config.issuer,
@@ -311,17 +420,28 @@ export function createAuthService({
             );
           }
 
-          user = await tx.user.update({
-            where: { id: user.id },
-            data: {
-              email: claims.email,
-              emailVerified: claims.emailVerified,
-              name: claims.name,
-              pictureUrl: claims.pictureUrl,
-              lastLoginAt: currentTime,
-            },
-            select: USER_AUTH_SELECT,
-          });
+          try {
+            user = await tx.user.update({
+              where: { id: user.id },
+              data: {
+                email: claims.email,
+                emailVerified: claims.emailVerified,
+                name: claims.name,
+                pictureUrl: claims.pictureUrl,
+                lastLoginAt: currentTime,
+              },
+              select: USER_AUTH_SELECT,
+            });
+          } catch (err) {
+            if (err?.code === "P2002") {
+              throw new AuthError(
+                409,
+                "ACCOUNT_CONFLICT",
+                "This email is already linked to another account"
+              );
+            }
+            throw err;
+          }
         }
 
         if (loginAs === "admin" && String(user.role).toUpperCase() !== "ADMIN") {
@@ -408,6 +528,15 @@ export function createAuthService({
           existing.deletedAt === null &&
           String(existing.role).toUpperCase() === "STUDENT";
         if (!reusable) throw taken();
+        // Keep the pending password tied to an active verification code so a second
+        // register cannot overwrite and break the first user's verification.
+        const activeCode = await db.emailCode.findUnique({
+          where: { userId_purpose: { userId: existing.id, purpose: "verify" } },
+          select: { expiresAt: true },
+        });
+        if (activeCode && activeCode.expiresAt > currentTime) {
+          return { verificationRequired: true, email: existing.email };
+        }
         user = await db.user.update({
           where: { id: existing.id },
           data: { passwordHash, name },
@@ -433,7 +562,7 @@ export function createAuthService({
      * Confirms the emailed code and signs the user in. The password is required too, so a
      * code cannot activate a password that somebody else put on a pending sign-up.
      */
-    async verifyEmail({ email, password, code, userAgent = null }) {
+    async verifyEmail({ email, password, code, userAgent = null, clientIp = null }) {
       const config = getConfig();
       const currentTime = now();
       const db = await getDb();
@@ -447,7 +576,7 @@ export function createAuthService({
       if (!found || !valid || found.emailVerified || !found.isActive || found.deletedAt !== null) {
         throw invalidCode();
       }
-      await consumeCode(db, found.id, "verify", code, currentTime);
+      await consumeCode(db, found.id, "verify", code, currentTime, clientIp);
 
       const result = await db.$transaction(async (tx) => {
         const user = await tx.user.update({
@@ -471,25 +600,34 @@ export function createAuthService({
     },
 
     async forgotPassword({ email }) {
-      const db = await getDb();
-      const user = await db.user.findUnique({ where: { email }, select: USER_AUTH_SELECT });
-      if (user && user.isActive && user.deletedAt === null) {
-        await issueCode(db, user, "reset", now(), { background: true });
-      }
+      // Do the database lookup and email send asynchronously so response timing
+      // does not reveal whether the email address exists.
+      Promise.resolve()
+        .then(async () => {
+          const db = await getDb();
+          const user = await db.user.findUnique({ where: { email }, select: USER_AUTH_SELECT });
+          if (user && user.isActive && user.deletedAt === null) {
+            await issueCode(db, user, "reset", now(), { background: true });
+          }
+        })
+        .catch((err) => console.error("Forgot password failed:", err.message));
       return { sent: true };
     },
 
-    async resetPassword({ email, code, password }) {
+    async resetPassword({ email, code, password, clientIp = null }) {
       const passwordHash = await hashPassword(password);
       const currentTime = now();
       const db = await getDb();
       const user = await db.user.findUnique({ where: { email }, select: USER_AUTH_SELECT });
       if (!user || !user.isActive || user.deletedAt !== null) throw invalidCode();
-      await consumeCode(db, user.id, "reset", code, currentTime);
+      await consumeCode(db, user.id, "reset", code, currentTime, clientIp);
 
       await db.$transaction(async (tx) => {
         // Receiving the code proves ownership of the address.
-        await tx.user.update({ where: { id: user.id }, data: { passwordHash, emailVerified: true } });
+        await tx.user.update({
+          where: { id: user.id },
+          data: { passwordHash, emailVerified: true, tokenVersion: { increment: 1 } },
+        });
         await tx.refreshToken.updateMany({
           where: { userId: user.id, revokedAt: null },
           data: { revokedAt: currentTime },
@@ -518,7 +656,7 @@ export function createAuthService({
       const result = await db.$transaction(async (tx) => {
         const user = await tx.user.update({
           where: { id: found.id },
-          data: { passwordHash },
+          data: { passwordHash, tokenVersion: { increment: 1 } },
           select: USER_AUTH_SELECT,
         });
         await tx.refreshToken.updateMany({

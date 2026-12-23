@@ -83,11 +83,14 @@ function verifyBearerHeader(authHeader, { getConfig = getAuthConfig, nowMs } = {
     };
   }
 
-  return { user: { id: verified.payload.sub, role } };
+  return {
+    user: { id: verified.payload.sub, role },
+    tokenVersion: typeof verified.payload.tv === "number" ? verified.payload.tv : undefined,
+  };
 }
 
-/** Rejects a still-valid token whose account has since been deactivated or deleted. */
-async function checkAccount(findUser, req, res, next) {
+/** Rejects a still-valid token whose account has since been deactivated, deleted, or reset. */
+async function checkAccount(findUser, req, res, next, tokenVersion) {
   try {
     const user = await findUser(req.user.id);
     if (user && (!user.isActive || user.deletedAt !== null)) {
@@ -95,6 +98,18 @@ async function checkAccount(findUser, req, res, next) {
         success: false,
         code: "USER_INACTIVE",
         message: "User account is inactive or deleted",
+      });
+    }
+    if (
+      user &&
+      typeof tokenVersion === "number" &&
+      typeof user.tokenVersion === "number" &&
+      user.tokenVersion !== tokenVersion
+    ) {
+      return res.status(401).json({
+        success: false,
+        code: "INVALID_ACCESS_TOKEN",
+        message: "Session has been invalidated; please sign in again",
       });
     }
     return next();
@@ -105,7 +120,10 @@ async function checkAccount(findUser, req, res, next) {
 
 async function findAccount(id) {
   const { prisma } = await import("../lib/prisma.js");
-  return prisma.user.findUnique({ where: { id }, select: { isActive: true, deletedAt: true } });
+  return prisma.user.findUnique({
+    where: { id },
+    select: { isActive: true, deletedAt: true, tokenVersion: true },
+  });
 }
 
 /**
@@ -128,7 +146,7 @@ export function createRequireAuth({ getConfig = getAuthConfig, now, findUser } =
         });
       }
       req.user = result.user;
-      return findUser ? checkAccount(findUser, req, res, next) : next();
+      return findUser ? checkAccount(findUser, req, res, next, result.tokenVersion) : next();
     }
 
     const devResult = tryDevHeaderAuth(req);
@@ -172,7 +190,7 @@ export function createOptionalAuth({ getConfig = getAuthConfig, now, findUser } 
         });
       }
       req.user = result.user;
-      return findUser ? checkAccount(findUser, req, res, next) : next();
+      return findUser ? checkAccount(findUser, req, res, next, result.tokenVersion) : next();
     }
 
     const devResult = tryDevHeaderAuth(req);

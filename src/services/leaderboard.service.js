@@ -178,22 +178,35 @@ export function createLeaderboardService({
       }
 
       const result = await db.$transaction(async (tx) => {
-        const club = await tx.club.create({
-          data: {
-            name: input.name,
-            description: input.description,
-            logoUrl: input.logoUrl,
-            tieBreakOrder: 0,
-            isActive: true,
-          },
-          select: {
-            id: true,
-            name: true,
-            description: true,
-            logoUrl: true,
-            tieBreakOrder: true,
-          },
-        });
+        const clubSelect = {
+          id: true,
+          name: true,
+          description: true,
+          logoUrl: true,
+          tieBreakOrder: true,
+        };
+        const club = existing
+          ? await tx.club.update({
+              where: { id: existing.id },
+              data: {
+                description: input.description,
+                logoUrl: input.logoUrl,
+                tieBreakOrder: 0,
+                isActive: true,
+                deletedAt: null,
+              },
+              select: clubSelect,
+            })
+          : await tx.club.create({
+              data: {
+                name: input.name,
+                description: input.description,
+                logoUrl: input.logoUrl,
+                tieBreakOrder: 0,
+                isActive: true,
+              },
+              select: clubSelect,
+            });
 
         const audit = await tx.clubLeaderboardAudit.create({
           data: {

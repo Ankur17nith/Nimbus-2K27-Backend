@@ -107,6 +107,7 @@ model User {
   pictureUrl    String?   @map("picture_url")
   role          UserRole  @default(STUDENT)
   isActive      Boolean   @default(true) @map("is_active")
+  tokenVersion  Int       @default(0) @map("token_version")
   lastLoginAt   DateTime? @map("last_login_at") @db.Timestamptz(3)
   createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt     DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)

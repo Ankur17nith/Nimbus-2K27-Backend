@@ -32,7 +32,11 @@ function makeDb() {
     user: {
       async findUnique({ where }) {
         const u = users.find((x) =>
-          where.email ? x.email === where.email : x.id === where.id
+          where.email
+            ? x.email === where.email
+            : where.googleSub
+              ? x.googleSub === where.googleSub
+              : x.id === where.id
         );
         return u ? { ...u } : null;
       },
@@ -46,6 +50,7 @@ function makeDb() {
           id: `00000000-0000-4000-8000-${String(users.length + 1).padStart(12, "0")}`,
           googleSub: null,
           pictureUrl: null,
+          tokenVersion: 0,
           deletedAt: null,
           lastLoginAt: null,
           ...data,
@@ -55,21 +60,47 @@ function makeDb() {
       },
       async update({ where, data }) {
         const u = users.find((x) => x.id === where.id);
-        Object.assign(u, data);
+        for (const [k, v] of Object.entries(data)) {
+          if (v && typeof v === "object" && "increment" in v) {
+            u[k] = (u[k] ?? 0) + v.increment;
+          } else {
+            u[k] = v;
+          }
+        }
         return { ...u };
       },
     },
     emailCode: (() => {
       const rows = new Map();
       const key = (r) => `${r.userId}:${r.purpose}`;
+      const matchDate = (val, cond) => {
+        if (!cond) return true;
+        if (cond.gt !== undefined && !(val > cond.gt)) return false;
+        if (cond.lte !== undefined && !(val <= cond.lte)) return false;
+        return true;
+      };
       const matches = (r, w) =>
         r &&
-        r.expiresAt > w.expiresAt.gt &&
+        matchDate(r.expiresAt, w.expiresAt) &&
+        matchDate(r.windowStartedAt, w.windowStartedAt) &&
+        matchDate(r.sentAt, w.sentAt) &&
         (!w.attempts || r.attempts < w.attempts.lt) &&
+        (!w.sendsInWindow || r.sendsInWindow < w.sendsInWindow.lt) &&
         (!w.codeHash || r.codeHash === w.codeHash);
       return {
         async findUnique({ where }) {
-          return rows.get(key(where.userId_purpose)) ?? null;
+          const r = rows.get(key(where.userId_purpose));
+          return r ? { ...r } : null;
+        },
+        async create({ data }) {
+          const k = key(data);
+          if (rows.has(k)) {
+            const e = new Error("unique");
+            e.code = "P2002";
+            throw e;
+          }
+          rows.set(k, { ...data });
+          return { ...data };
         },
         async upsert({ where, create, update }) {
           const k = key(where.userId_purpose);
@@ -78,8 +109,19 @@ function makeDb() {
         async updateMany({ where, data }) {
           const r = rows.get(key(where));
           if (!matches(r, where)) return { count: 0 };
-          if (data.attempts) r.attempts += 1;
-          else Object.assign(r, data);
+          for (const [k, v] of Object.entries(data)) {
+            if (v && typeof v === "object" && "increment" in v) {
+              r[k] = (r[k] ?? 0) + v.increment;
+            } else {
+              r[k] = v;
+            }
+          }
+          return { count: 1 };
+        },
+        async deleteMany({ where }) {
+          const r = rows.get(key(where));
+          if (!matches(r, where)) return { count: 0 };
+          rows.delete(key(where));
           return { count: 1 };
         },
       };
@@ -309,6 +351,149 @@ describe("auth.service: email register + login", () => {
     db._users[0].isActive = false;
     await assert.rejects(service.loginWithEmail({ email: "a@b.co", password: "longenough1" }), is(403, "USER_INACTIVE"));
     await assert.rejects(service.loginWithEmail({ email: "a@b.co", password: "wrongwrong1" }), is(401, "INVALID_CREDENTIALS"));
+  });
+
+  it("Bug 1: parallel resendVerification / forgotPassword calls send only one email", async () => {
+    const db = makeDb();
+    const sent = [];
+    let clock = T0;
+    const service = createAuthService({
+      getDb: async () => db,
+      now: () => clock,
+      getConfig: () => CONFIG,
+      sendCode: async (mail) => sent.push(mail),
+    });
+    await signUp(service, sent, { email: "a@b.co", password: "longenough1", name: "A" });
+    sent.length = 0;
+
+    await Promise.all(
+      Array.from({ length: 10 }, () => service.forgotPassword({ email: "a@b.co" }))
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(sent.length, 1);
+  });
+
+  it("Bug 2: failed email send rolls back cooldown so immediate retry succeeds", async () => {
+    const db = makeDb();
+    const sent = [];
+    let fail = true;
+    const service = createAuthService({
+      getDb: async () => db,
+      now: () => T0,
+      getConfig: () => CONFIG,
+      sendCode: async (mail) => {
+        if (fail) throw new Error("SMTP down");
+        sent.push(mail);
+      },
+    });
+    const input = { email: "a@b.co", password: "longenough1", name: "A" };
+    await assert.rejects(service.registerWithEmail(input), /SMTP down/);
+
+    fail = false;
+    await service.registerWithEmail(input);
+    assert.equal(sent.length, 1);
+    const session = await service.verifyEmail({ ...input, code: sent[0].code });
+    assert.equal(session.user.emailVerified, true);
+  });
+
+  it("Bug 3: 5 wrong reset guesses from one IP do not block the owner from another IP", async () => {
+    const db = makeDb();
+    const sent = [];
+    const service = makeService(db, CONFIG, sent);
+    await signUp(service, sent, { email: "a@b.co", password: "longenough1", name: "A" });
+    await service.forgotPassword({ email: "a@b.co" });
+    await new Promise((r) => setTimeout(r, 20));
+    const resetCode = sent.at(-1).code;
+    const wrongCode = resetCode === "000000" ? "111111" : "000000";
+
+    for (let i = 0; i < 5; i++) {
+      await assert.rejects(
+        service.resetPassword({ email: "a@b.co", code: wrongCode, password: "newpassword1", clientIp: "1.2.3.4" }),
+        is(400, "INVALID_CODE")
+      );
+    }
+    // Attacker IP is blocked even with the real code
+    await assert.rejects(
+      service.resetPassword({ email: "a@b.co", code: resetCode, password: "newpassword1", clientIp: "1.2.3.4" }),
+      is(400, "INVALID_CODE")
+    );
+    // Real owner from another IP succeeds
+    const res = await service.resetPassword({ email: "a@b.co", code: resetCode, password: "newpassword1", clientIp: "5.6.7.8" });
+    assert.equal(res.passwordReset, true);
+  });
+
+  it("Bug 4: second register does not overwrite active unverified sign-up", async () => {
+    const db = makeDb();
+    const sent = [];
+    const service = makeService(db, CONFIG, sent);
+    await service.registerWithEmail({ email: "a@b.co", password: "firstpassword1", name: "First" });
+    await service.registerWithEmail({ email: "a@b.co", password: "attackerpass1", name: "Attacker" });
+
+    const out = await service.verifyEmail({
+      email: "a@b.co",
+      password: "firstpassword1",
+      code: sent[0].code,
+    });
+    assert.equal(out.user.name, "First");
+  });
+
+  it("Bug 5: loginWithGoogle maps P2002 email conflict to 409 ACCOUNT_CONFLICT", async () => {
+    const db = makeDb();
+    db._users.push({
+      id: "00000000-0000-4000-8000-0000000000bb",
+      email: "old@b.co",
+      googleSub: "g-sub",
+      role: "STUDENT",
+      isActive: true,
+      deletedAt: null,
+      tokenVersion: 0,
+    });
+    db.user.update = async () => {
+      const e = new Error("unique");
+      e.code = "P2002";
+      throw e;
+    };
+    const service = createAuthService({
+      getDb: async () => db,
+      now: () => T0,
+      getConfig: () => loadAuthConfig({ JWT_ACCESS_SECRET: "x".repeat(40), GOOGLE_CLIENT_IDS: "cid" }),
+      verifyGoogleToken: async () => ({
+        ok: true,
+        claims: { googleSub: "g-sub", email: "taken@b.co", emailVerified: true, name: "U", pictureUrl: null },
+      }),
+    });
+    await assert.rejects(service.loginWithGoogle({ idToken: "t" }), is(409, "ACCOUNT_CONFLICT"));
+  });
+
+  it("Bug 6: resetPassword increments tokenVersion and invalidates old access tokens", async () => {
+    const { createRequireAuth } = await import("../src/middleware/auth.middleware.js");
+    const db = makeDb();
+    const sent = [];
+    const service = makeService(db, CONFIG, sent);
+    const session = await signUp(service, sent, { email: "a@b.co", password: "longenough1", name: "A" });
+
+    const requireAuth = createRequireAuth({
+      getConfig: () => CONFIG,
+      now: () => T0.getTime(),
+      findUser: (id) => db.user.findUnique({ where: { id } }),
+    });
+
+    await service.forgotPassword({ email: "a@b.co" });
+    await new Promise((r) => setTimeout(r, 20));
+    await service.resetPassword({ email: "a@b.co", code: sent.at(-1).code, password: "newpassword1" });
+
+    let statusCode = 200;
+    let body = null;
+    const req = { get: (h) => (h.toLowerCase() === "authorization" ? `Bearer ${session.accessToken}` : null) };
+    const res = {
+      status(c) { statusCode = c; return this; },
+      json(b) { body = b; return this; },
+    };
+    let nextCalled = false;
+    await requireAuth(req, res, () => { nextCalled = true; });
+    assert.equal(nextCalled, false);
+    assert.equal(statusCode, 401);
+    assert.equal(body.code, "INVALID_ACCESS_TOKEN");
   });
 });
 

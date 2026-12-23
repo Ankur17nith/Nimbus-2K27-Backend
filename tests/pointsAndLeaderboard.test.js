@@ -672,6 +672,16 @@ describe("leaderboard.service & controller (Club Leaderboard only)", () => {
     const history = await leaderboard.getAuditHistory({}, admin);
     assert.equal(history.items.length, 5);
     assert.ok(history.items.every((item) => item.adminId === ADMIN_ID && item.createdAt));
+
+    // Admin can re-add a previously removed club with the same name
+    const readded = await leaderboard.addClub(
+      { name: "ACM", initialPoints: 40, note: "Reactivated" },
+      admin
+    );
+    assert.equal(readded.club.id, CLUB_1);
+    assert.equal(readded.club.totalPoints, 40);
+    const boardAfterReadd = await leaderboard.getClubsLeaderboard();
+    assert.ok(boardAfterReadd.items.some((c) => c.id === CLUB_1 && c.totalPoints === 40));
   });
 
   it("enforces 401/403 on leaderboard write endpoints and removes students leaderboard", async () => {
