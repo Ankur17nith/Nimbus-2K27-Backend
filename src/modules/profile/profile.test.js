@@ -1,3 +1,4 @@
+process.env.ALLOW_DEV_AUTH_HEADERS = "true";
 import dotenv from "dotenv";
 dotenv.config({ path: ".env.test", override: true });
 
@@ -258,12 +259,10 @@ describe("Member 4 — Profile & Club Memberships API", () => {
             await prisma.pointsLedger.createMany({
                 data: [
                     { userId: user.id, amount: 50, reason: "ATTENDANCE", eventId: a1.event.id, attendanceId: a1.attendance.id },
-                    { userId: user.id, amount: 30, reason: "MANUAL_AWARD" },
+                    { userId: user.id, amount: 30, reason: "WINNER_BONUS" },
                     { userId: user.id, amount: -10, reason: "CORRECTION" },
-                    // Club-only points must NOT be counted in user's totalPoints.
-                    { clubId: activeClub.id, amount: 500, reason: "MANUAL_AWARD" },
                     // Other user's points must NOT be counted.
-                    { userId: otherUser.id, amount: 999, reason: "MANUAL_AWARD" },
+                    { userId: otherUser.id, amount: 999, reason: "WINNER_BONUS" },
                 ],
             });
 

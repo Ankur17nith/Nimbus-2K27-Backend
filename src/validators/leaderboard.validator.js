@@ -6,7 +6,7 @@ const MAX_LEADERBOARD_LIMIT = 100;
 const MAX_CLUB_NAME_LENGTH = 100;
 const MAX_DESCRIPTION_LENGTH = 500;
 const MAX_NOTE_LENGTH = 500;
-const MAX_POINTS_VALUE = 100_000;
+const MAX_MOVE_STEPS = 1000;
 
 export function validateLeaderboardQuery(query = {}) {
   let limit = DEFAULT_LEADERBOARD_LIMIT;
@@ -87,46 +87,77 @@ export function validateAddClubBody(body) {
     logoUrl = body.logoUrl.trim() || null;
   }
 
-  let initialPoints = 0;
-  if (body.initialPoints !== undefined && body.initialPoints !== null) {
-    if (
-      typeof body.initialPoints !== "number" ||
-      !Number.isInteger(body.initialPoints) ||
-      body.initialPoints < 0 ||
-      body.initialPoints > MAX_POINTS_VALUE
-    ) {
-      throw new HttpError(
-        400,
-        `Invalid request: 'initialPoints' must be an integer between 0 and ${MAX_POINTS_VALUE}`
-      );
-    }
-    initialPoints = body.initialPoints;
-  }
-
-  const note = parseOptionalNote(body.note);
-
-  return { name, description, logoUrl, initialPoints, note };
-}
-
-export function validateEditClubPointsBody(body) {
-  if (!body || typeof body !== "object" || Array.isArray(body)) {
-    throw new HttpError(400, "Request body must be a JSON object");
-  }
-
-  if (
-    typeof body.points !== "number" ||
-    !Number.isInteger(body.points) ||
-    body.points < 0 ||
-    body.points > MAX_POINTS_VALUE
-  ) {
+  if (body.initialPoints !== undefined || body.points !== undefined) {
     throw new HttpError(
       400,
-      `Invalid request: 'points' must be an integer between 0 and ${MAX_POINTS_VALUE}`
+      "Club points are disabled; clubs are ranked manually by admins"
     );
   }
 
   const note = parseOptionalNote(body.note);
-  return { points: body.points, note };
+
+  return { name, description, logoUrl, note };
+}
+
+export function validateMoveClubBody(body) {
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    throw new HttpError(400, "Request body must be a JSON object");
+  }
+
+  const hasDirection = body.direction !== undefined && body.direction !== null && body.direction !== "";
+  const hasPosition = body.position !== undefined && body.position !== null;
+
+  if (hasDirection === hasPosition) {
+    throw new HttpError(
+      400,
+      "Invalid request: provide either 'direction' ('up' or 'down') or 'position' (1-based rank)"
+    );
+  }
+
+  let direction = null;
+  let steps = 1;
+  let position = null;
+
+  if (hasDirection) {
+    if (typeof body.direction !== "string") {
+      throw new HttpError(400, "Invalid request: 'direction' must be 'up' or 'down'");
+    }
+    const normalized = body.direction.trim().toLowerCase();
+    if (normalized !== "up" && normalized !== "down") {
+      throw new HttpError(400, "Invalid request: 'direction' must be 'up' or 'down'");
+    }
+    direction = normalized;
+
+    if (body.steps !== undefined && body.steps !== null) {
+      if (
+        typeof body.steps !== "number" ||
+        !Number.isInteger(body.steps) ||
+        body.steps < 1 ||
+        body.steps > MAX_MOVE_STEPS
+      ) {
+        throw new HttpError(
+          400,
+          `Invalid request: 'steps' must be an integer between 1 and ${MAX_MOVE_STEPS}`
+        );
+      }
+      steps = body.steps;
+    }
+  } else {
+    if (
+      typeof body.position !== "number" ||
+      !Number.isInteger(body.position) ||
+      body.position < 1
+    ) {
+      throw new HttpError(
+        400,
+        "Invalid request: 'position' must be a positive integer (1-based rank)"
+      );
+    }
+    position = body.position;
+  }
+
+  const note = parseOptionalNote(body.note);
+  return { direction, steps, position, note };
 }
 
 export function validateRemoveClubBody(body = {}) {

@@ -1,3 +1,4 @@
+process.env.ALLOW_DEV_AUTH_HEADERS = "true";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 
@@ -517,33 +518,32 @@ describe("rateLimit.middleware", () => {
   });
 });
 
-describe("leaderboard.service & controller (Club Leaderboard only)", () => {
-  it("assigns deterministic competition ranks and respects admin tieBreakOrder", () => {
+describe("leaderboard.service & controller (Club Leaderboard only, no points)", () => {
+  it("assigns sequential ranks strictly by admin tieBreakOrder (no points)", () => {
     const ranked = rankEntries([
-      { id: "b", name: "Beta", totalPoints: 50, tieBreakOrder: 0 },
-      { id: "a", name: "Alpha", totalPoints: 50, tieBreakOrder: 1 },
-      { id: "c", name: "Gamma", totalPoints: 100, tieBreakOrder: 0 },
-      { id: "d", name: "Delta", totalPoints: 10, tieBreakOrder: 0 },
+      { id: "b", name: "Beta", tieBreakOrder: 1 },
+      { id: "a", name: "Alpha", tieBreakOrder: 2 },
+      { id: "c", name: "Gamma", tieBreakOrder: 0 },
+      { id: "d", name: "Delta", tieBreakOrder: 3 },
     ]);
 
     assert.deepEqual(
-      ranked.map((r) => ({ id: r.id, rank: r.rank, pts: r.totalPoints })),
+      ranked.map((r) => ({ id: r.id, rank: r.rank })),
       [
-        { id: "c", rank: 1, pts: 100 },
-        { id: "b", rank: 2, pts: 50 }, // Beta ordered before Alpha via tieBreakOrder
-        { id: "a", rank: 2, pts: 50 },
-        { id: "d", rank: 4, pts: 10 },
+        { id: "c", rank: 1 },
+        { id: "b", rank: 2 },
+        { id: "a", rank: 3 },
+        { id: "d", rank: 4 },
       ]
     );
   });
 
-  it("allows admins to add/remove clubs, edit points, reorder tied clubs with audit log, and students to view", async () => {
+  it("hides club points even from admins and lets admins move/reorder clubs with audit log", async () => {
     const ADMIN_ID = "88888888-8888-4888-8888-888888888888";
     const clubs = new Map([
       [CLUB_1, { id: CLUB_1, name: "ACM", description: null, logoUrl: null, tieBreakOrder: 0, isActive: true, deletedAt: null }],
-      [CLUB_2, { id: CLUB_2, name: "Robotics", description: null, logoUrl: null, tieBreakOrder: 0, isActive: true, deletedAt: null }],
+      [CLUB_2, { id: CLUB_2, name: "Robotics", description: null, logoUrl: null, tieBreakOrder: 1, isActive: true, deletedAt: null }],
     ]);
-    const ledger = [];
     const audits = [];
 
     const db = {
@@ -573,30 +573,6 @@ describe("leaderboard.service & controller (Club Leaderboard only)", () => {
           return updated;
         },
       },
-      pointsLedger: {
-        async groupBy({ where }) {
-          const totals = new Map();
-          for (const l of ledger) {
-            if (where?.clubId?.not === null && !l.clubId) continue;
-            totals.set(l.clubId, (totals.get(l.clubId) ?? 0) + l.amount);
-          }
-          return [...totals.entries()].map(([clubId, amount]) => ({
-            clubId,
-            _sum: { amount },
-          }));
-        },
-        async aggregate({ where }) {
-          const sum = ledger
-            .filter((l) => l.clubId === where.clubId)
-            .reduce((acc, l) => acc + l.amount, 0);
-          return { _sum: { amount: sum } };
-        },
-        async create({ data }) {
-          const row = { id: `pts-${ledger.length + 1}`, createdAt: new Date(T0), ...data };
-          ledger.push(row);
-          return row;
-        },
-      },
       clubLeaderboardAudit: {
         async create({ data }) {
           const row = {
@@ -607,8 +583,9 @@ describe("leaderboard.service & controller (Club Leaderboard only)", () => {
           audits.push(row);
           return row;
         },
-        async findMany({ take = 20, skip = 0 }) {
+        async findMany({ where, take = 20, skip = 0 }) {
           return [...audits]
+            .filter((a) => (where?.action?.not ? a.action !== where.action.not : true))
             .reverse()
             .slice(skip, skip + take)
             .map((a) => ({
@@ -629,51 +606,110 @@ describe("leaderboard.service & controller (Club Leaderboard only)", () => {
 
     // Student cannot modify leaderboard via service
     await assert.rejects(
-      leaderboard.addClub({ name: "AI Club", initialPoints: 10 }, student),
+      leaderboard.addClub({ name: "AI Club" }, student),
       (e) => e instanceof HttpError && e.statusCode === 403
     );
     await assert.rejects(
-      leaderboard.editClubPoints(CLUB_1, { points: 200 }, student),
+      leaderboard.moveClub(CLUB_2, { direction: "up" }, student),
       (e) => e instanceof HttpError && e.statusCode === 403
     );
 
-    // Admin adds a new club with 100 points
+    // Even admin cannot pass points when adding a club
+    await assert.rejects(
+      leaderboard.addClub({ name: "AI Club", initialPoints: 100 }, admin),
+      (e) => e instanceof HttpError && e.statusCode === 400
+    );
+
+    // Admin adds a new club (placed at rank 3, no points field)
     const added = await leaderboard.addClub(
-      { name: "AI Club", initialPoints: 100, note: "New club" },
+      { name: "AI Club", note: "New club" },
       admin
     );
-    assert.equal(added.club.totalPoints, 100);
+    assert.equal(added.club.rank, 3);
+    assert.equal("totalPoints" in added.club, false);
     assert.equal(added.audit.adminId, ADMIN_ID);
 
-    // Admin edits CLUB_2 to 100 points (now tied with AI Club!)
-    await leaderboard.editClubPoints(CLUB_2, { points: 100, note: "Bonus" }, admin);
-
-    // Admin manually orders tied clubs: Robotics (CLUB_2) before AI Club
-    await leaderboard.reorderTiedClubs(
-      { orderedClubIds: [CLUB_2, added.club.id], note: "Tie-break" },
+    // Admin moves AI Club up 2 positions -> rank 1
+    const movedUp = await leaderboard.moveClub(
+      added.club.id,
+      { direction: "up", steps: 2, note: "Great fest" },
       admin
     );
-
-    // Admin removes CLUB_1
-    await leaderboard.removeClub(CLUB_1, { note: "Inactive" }, admin);
-
-    // Student views updated leaderboard -> sees Robotics #1, AI Club #2, ACM removed
-    const board = await leaderboard.getClubsLeaderboard();
+    assert.equal(movedUp.previousRank, 3);
+    assert.equal(movedUp.newRank, 1);
     assert.deepEqual(
-      board.items.map((c) => ({ id: c.id, name: c.name, rank: c.rank, pts: c.totalPoints })),
+      movedUp.items.map((c) => ({ id: c.id, rank: c.rank })),
       [
-        { id: CLUB_2, name: "Robotics", rank: 1, pts: 100 },
-        { id: added.club.id, name: "AI Club", rank: 1, pts: 100 },
+        { id: added.club.id, rank: 1 },
+        { id: CLUB_1, rank: 2 },
+        { id: CLUB_2, rank: 3 },
       ]
     );
+    assert.ok(movedUp.items.every((c) => !("totalPoints" in c)));
 
-    // Audit log recorded which admin made each change and when
+    // Admin moves AI Club down 1 position -> rank 2
+    const movedDown = await leaderboard.moveClub(
+      added.club.id,
+      { direction: "down" },
+      admin
+    );
+    assert.equal(movedDown.previousRank, 1);
+    assert.equal(movedDown.newRank, 2);
+
+    // Admin moves Robotics directly to position 1
+    const movedPos = await leaderboard.moveClub(
+      CLUB_2,
+      { position: 1 },
+      admin
+    );
+    assert.equal(movedPos.newRank, 1);
+    assert.deepEqual(
+      movedPos.items.map((c) => c.id),
+      [CLUB_2, CLUB_1, added.club.id]
+    );
+
+    // Admin removes CLUB_1 -> remaining ranks compact to 1, 2
+    await leaderboard.removeClub(CLUB_1, { note: "Inactive" }, admin);
+
+    const board = await leaderboard.getClubsLeaderboard();
+    assert.deepEqual(
+      board.items.map((c) => ({ id: c.id, name: c.name, rank: c.rank })),
+      [
+        { id: CLUB_2, name: "Robotics", rank: 1 },
+        { id: added.club.id, name: "AI Club", rank: 2 },
+      ]
+    );
+    assert.ok(board.items.every((c) => !("totalPoints" in c)));
+
+    // Audit log excludes legacy EDIT_POINTS rows and never exposes points fields
+    audits.push({
+      id: "aud-legacy-pts",
+      clubId: CLUB_2,
+      adminId: ADMIN_ID,
+      action: "EDIT_POINTS",
+      previousPoints: 10,
+      newPoints: 50,
+      createdAt: new Date(T0 + 999_000),
+    });
     const history = await leaderboard.getAuditHistory({}, admin);
-    assert.equal(history.items.length, 5);
+    assert.ok(history.items.length > 0);
+    assert.ok(history.items.every((item) => item.action !== "edit_points"));
+    assert.ok(history.items.every((item) => !("previousPoints" in item) && !("newPoints" in item)));
     assert.ok(history.items.every((item) => item.adminId === ADMIN_ID && item.createdAt));
+
+    // Admin can re-add a previously removed club with the same name (placed at end)
+    const readded = await leaderboard.addClub(
+      { name: "ACM", note: "Reactivated" },
+      admin
+    );
+    assert.equal(readded.club.id, CLUB_1);
+    assert.equal(readded.club.rank, 3);
+    assert.equal("totalPoints" in readded.club, false);
+    const boardAfterReadd = await leaderboard.getClubsLeaderboard();
+    assert.ok(boardAfterReadd.items.some((c) => c.id === CLUB_1 && c.rank === 3));
   });
 
-  it("enforces 401/403 on leaderboard write endpoints and removes students leaderboard", async () => {
+  it("enforces 401/403 on leaderboard write endpoints, removes points and students routes", async () => {
     const { readFile } = await import("node:fs/promises");
     const { requireAuth, requireRole } = await import("../src/middleware/auth.middleware.js");
 
@@ -681,14 +717,16 @@ describe("leaderboard.service & controller (Club Leaderboard only)", () => {
       new URL("../src/routes/leaderboard.routes.js", import.meta.url),
       "utf8"
     );
-    // Students leaderboard route is removed
+    // Students leaderboard and club points routes are removed
     assert.doesNotMatch(routesSrc, /\/students/);
+    assert.doesNotMatch(routesSrc, /\/points/);
 
     // Every write/audit route uses requireAuth and requireRole("ADMIN")
     assert.match(routesSrc, /router\.post\(\s*"\/clubs",\s*requireAuth,\s*requireRole\("ADMIN"\)/);
+    assert.match(routesSrc, /router\.put\(\s*"\/clubs\/order",\s*requireAuth,\s*requireRole\("ADMIN"\)/);
     assert.match(routesSrc, /router\.put\(\s*"\/clubs\/tie-order",\s*requireAuth,\s*requireRole\("ADMIN"\)/);
     assert.match(routesSrc, /router\.get\(\s*"\/clubs\/audit",\s*requireAuth,\s*requireRole\("ADMIN"\)/);
-    assert.match(routesSrc, /router\.patch\(\s*"\/clubs\/:clubId\/points",\s*requireAuth,\s*requireRole\("ADMIN"\)/);
+    assert.match(routesSrc, /router\.patch\(\s*"\/clubs\/:clubId\/move",\s*requireAuth,\s*requireRole\("ADMIN"\)/);
     assert.match(routesSrc, /router\.delete\(\s*"\/clubs\/:clubId",\s*requireAuth,\s*requireRole\("ADMIN"\)/);
 
     const runGuard = (headers = {}) => {

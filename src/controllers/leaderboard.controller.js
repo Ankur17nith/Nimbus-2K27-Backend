@@ -2,8 +2,8 @@ import * as defaultLeaderboardService from "../services/leaderboard.service.js";
 import { validateUuidParam } from "../validators/qr.validator.js";
 import {
   validateAddClubBody,
-  validateEditClubPointsBody,
   validateLeaderboardQuery,
+  validateMoveClubBody,
   validateRemoveClubBody,
   validateTieOrderBody,
 } from "../validators/leaderboard.validator.js";
@@ -49,11 +49,21 @@ export function createLeaderboardController(
       }
     },
 
-    async editClubPoints(req, res, next) {
+    async moveClub(req, res, next) {
       try {
         const clubId = validateUuidParam(req.params?.clubId, "clubId");
-        const input = validateEditClubPointsBody(req.body);
-        const data = await leaderboardService.editClubPoints(clubId, input, req.user);
+        const input = validateMoveClubBody(req.body);
+        const data = await leaderboardService.moveClub(clubId, input, req.user);
+        res.status(200).json({ success: true, data });
+      } catch (err) {
+        next(err);
+      }
+    },
+
+    async reorderClubs(req, res, next) {
+      try {
+        const input = validateTieOrderBody(req.body);
+        const data = await leaderboardService.reorderClubs(input, req.user);
         res.status(200).json({ success: true, data });
       } catch (err) {
         next(err);
@@ -63,7 +73,7 @@ export function createLeaderboardController(
     async reorderTiedClubs(req, res, next) {
       try {
         const input = validateTieOrderBody(req.body);
-        const data = await leaderboardService.reorderTiedClubs(input, req.user);
+        const data = await leaderboardService.reorderClubs(input, req.user);
         res.status(200).json({ success: true, data });
       } catch (err) {
         next(err);
@@ -90,6 +100,7 @@ const defaultController = createLeaderboardController();
 export const getClubsLeaderboard = defaultController.getClubs;
 export const addClub = defaultController.addClub;
 export const removeClub = defaultController.removeClub;
-export const editClubPoints = defaultController.editClubPoints;
+export const moveClub = defaultController.moveClub;
+export const reorderClubs = defaultController.reorderClubs;
 export const reorderTiedClubs = defaultController.reorderTiedClubs;
 export const getAuditHistory = defaultController.getAuditHistory;

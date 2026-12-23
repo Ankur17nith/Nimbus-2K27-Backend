@@ -14,17 +14,23 @@ All responses follow a consistent JSON envelope:
 
 ---
 
-## 1. Authentication (Google Sign-In + Token Refresh)
+## 1. Authentication (Email Sign-In + Token Refresh)
 
-1. Use `google_sign_in` in Flutter to obtain `googleAuthentication.idToken`.
-2. Send it to the backend:
-   `POST /auth/google` with `{ "idToken": "<google_id_token>" }`.
+Email sign-in is the active method. Google sign-in stays in the API but answers `503` until the backend sets `GOOGLE_CLIENT_IDS`.
+
+1. **Sign up:** `POST /auth/register` with `{ "email", "password" (8-128 chars), "name" }` returns `201` and `{ "verificationRequired": true, "email" }`. There are **no tokens yet**. Show a code screen.
+   Then `POST /auth/verify-email` with `{ "email", "password", "code" }` returns a session. `400 INVALID_CODE` means wrong or expired (10 minutes, 5 guesses). `POST /auth/resend-verification` `{ "email" }` sends another (at most once a minute, 5 an hour).
+2. **Sign in:** `POST /auth/login` with `{ "email", "password" }` (add `"loginAs": "admin"` from Admin Login). `403 EMAIL_NOT_VERIFIED` means go to the code screen and resend. Only failed attempts are limited.
+   **Forgot password:** `POST /auth/forgot-password` `{ "email" }`, then `POST /auth/reset-password` `{ "email", "code", "password" }`, then sign in.
+   **Change password:** `POST /auth/change-password` (signed in) `{ "currentPassword", "newPassword" }` returns a new session; store the new tokens.
+3. Use `user.redirectTo` (`student_home` or `admin_dashboard`) to pick the first screen.
+   (Google, when enabled: `POST /auth/google` with `{ "idToken": "<google_id_token>" }`.)
 3. Store `accessToken` (in memory / secure storage) and `refreshToken` (in `flutter_secure_storage`).
 4. Attach `Authorization: Bearer <accessToken>` on authenticated requests.
 5. **Token Refresh:** When any API returns `401` with `code: "ACCESS_TOKEN_EXPIRED"`, call:
    `POST /auth/refresh` with `{ "refreshToken": "<stored_refresh_token>" }`.
    * Save **both** the new `accessToken` and the **new** `refreshToken` (tokens rotate on every refresh; replaying an old refresh token revokes all sessions).
-   * If `/auth/refresh` returns `401`, clear local tokens and navigate back to the Google Sign-In screen.
+   * If `/auth/refresh` returns `401`, clear local tokens and navigate back to the sign-in screen.
 6. **Logout:** Call `POST /auth/logout` with `{ "refreshToken": "<stored_refresh_token>" }`, then delete local tokens.
 
 ---
@@ -33,7 +39,7 @@ All responses follow a consistent JSON envelope:
 
 * `GET /events?status=all&limit=20` (attach `Authorization: Bearer <token>` if signed in so `attendance.hasMarked` is populated).
 * Show the **Mark Attendance** button when `event.attendance.canMarkAttendance == true`.
-* Display `event.points` as the reward badge.
+* Display `event.pointTier` (`small` / `standard` / `flagship` — winner pools of 60 / 120 / 180, with +15 attendance, 75% solo cap, and +15 minimum winner floor).
 * Note: Showing/hiding the CTA is UX only; the backend enforces all rules on `POST /attendance/scan`.
 
 ---
@@ -84,13 +90,18 @@ Send the scanned string and a persistent per-install/device ID:
 
 ---
 
-## 5. Tab 2 — Leaderboards & Points
+## 5. Tab 2 — Club Leaderboard & My Points
 
-* **Students Leaderboard:** `GET /leaderboards/students?limit=20&offset=0`
-  * Returns `items[]` with `rank`, `id`, `name`, `pictureUrl`, `department`, `yearOfStudy`, `totalPoints`, plus `myRank` when authenticated.
 * **Clubs Leaderboard:** `GET /leaderboards/clubs?limit=20&offset=0`
-  * Returns `items[]` with `rank`, `id`, `name`, `logoUrl`, `totalPoints`.
-* **Points History:** `GET /points/me?limit=20&offset=0`.
+  * Returns `items[]` with `rank`, `id`, `name`, `description`, `logoUrl`.
+  * **No club points are shown or accessible** (even to admins). Clubs are ranked strictly by admin ordering.
+* **Admin Club Ranking:**
+  * Add club: `POST /leaderboards/clubs` (`{ "name", "description?", "logoUrl?", "note?" }` — `initialPoints`/`points` are rejected with `400`).
+  * Move club up/down or to rank: `PATCH /leaderboards/clubs/:clubId/move` (`{ "direction": "up" | "down", "steps"?: 1 }` or `{ "position": 1 }`).
+  * Set full/partial order: `PUT /leaderboards/clubs/order` (`{ "orderedClubIds": ["..."], "note?" }`; `/clubs/tie-order` also aliases this).
+  * Remove club: `DELETE /leaderboards/clubs/:clubId`.
+  * Audit history (no points): `GET /leaderboards/clubs/audit?limit=20&offset=0`.
+* **My Points History (Student):** `GET /points/me?limit=20&offset=0`.
 
 ---
 

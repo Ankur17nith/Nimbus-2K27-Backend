@@ -38,6 +38,7 @@ function decodeJsonBase64Url(segment) {
 export function signAccessToken({
   sub,
   role,
+  tokenVersion,
   secret,
   expiresInSeconds,
   issuer = "nimbus-backend",
@@ -50,6 +51,7 @@ export function signAccessToken({
   const payloadSegment = encodeJsonBase64Url({
     sub,
     role,
+    ...(typeof tokenVersion === "number" ? { tv: tokenVersion } : {}),
     iss: issuer,
     iat,
     exp,

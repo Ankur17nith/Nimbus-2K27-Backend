@@ -5,7 +5,7 @@ info:
   description: >
     REST API for the Nimbus 2K27 Flutter app and presenter/admin workflows
     (Google OAuth + JWT sessions, Profile, Events, Dynamic QR Attendance,
-    Points Ledger, and Students/Clubs Leaderboards).
+    Points Ledger, and Club Leaderboard).
 
 servers:
   - url: http://localhost:3000/api/v1
@@ -21,7 +21,7 @@ components:
       type: apiKey
       in: header
       name: x-dev-user-id
-      description: Development-only placeholder (disabled in production)
+      description: Development only; needs ALLOW_DEV_AUTH_HEADERS=true
 
   schemas:
     ErrorResponse:
@@ -103,10 +103,191 @@ paths:
         "200":
           description: Service healthy
 
+  /auth/register:
+    post:
+      tags: [Auth]
+      summary: Email sign-up (creates a pending account and emails a 6-digit code)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password, name]
+              properties:
+                email:
+                  type: string
+                  format: email
+                password:
+                  type: string
+                  minLength: 8
+                  maxLength: 128
+                name:
+                  type: string
+                  maxLength: 100
+      responses:
+        "201":
+          description: "Code sent. Data is {verificationRequired: true, email}. No tokens yet."
+        "400":
+          description: Invalid email, password length, or name
+        "403":
+          description: Reserved admin email (RESERVED_EMAIL) or disallowed domain (DISALLOWED_EMAIL_DOMAIN)
+        "409":
+          description: Email already registered (EMAIL_ALREADY_REGISTERED)
+        "429":
+          description: Too many requests
+
+  /auth/verify-email:
+    post:
+      tags: [Auth]
+      summary: Confirm the code and sign in (INVALID_CODE on failure)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password, code]
+              properties:
+                email:
+                  type: string
+                password:
+                  type: string
+                code:
+                  type: string
+      responses:
+        "200":
+          description: Success
+
+  /auth/resend-verification:
+    post:
+      tags: [Auth]
+      summary: Send a new verification code (always 200)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email:
+                  type: string
+      responses:
+        "200":
+          description: Success
+
+  /auth/forgot-password:
+    post:
+      tags: [Auth]
+      summary: Send a password reset code (always 200)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email:
+                  type: string
+      responses:
+        "200":
+          description: Success
+
+  /auth/reset-password:
+    post:
+      tags: [Auth]
+      summary: Set a new password with the code; ends all sessions
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, code, password]
+              properties:
+                email:
+                  type: string
+                code:
+                  type: string
+                password:
+                  type: string
+      responses:
+        "200":
+          description: Success
+
+  /auth/change-password:
+    post:
+      tags: [Auth]
+      summary: Change password; returns a new session
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [currentPassword, newPassword]
+              properties:
+                currentPassword:
+                  type: string
+                newPassword:
+                  type: string
+      responses:
+        "200":
+          description: Success
+
+  /auth/login:
+    post:
+      tags: [Auth]
+      summary: Email sign-in
+      description: |
+        Unknown email and wrong password both return the same 401 INVALID_CREDENTIALS.
+        Send `loginAs: "admin"` from the Admin Login screen; non-admin accounts get 403 ADMIN_ACCESS_DENIED.
+        Failed attempts only: 10 per email and IP per 15 minutes, 100 per email per hour.
+        403 EMAIL_NOT_VERIFIED until the address is confirmed.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email:
+                  type: string
+                  format: email
+                password:
+                  type: string
+                loginAs:
+                  type: string
+                  enum: [student, admin]
+                  default: student
+      responses:
+        "200":
+          description: Authenticated session
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    $ref: "#/components/schemas/AuthSessionResponse"
+        "401":
+          description: Invalid email or password (INVALID_CREDENTIALS)
+        "403":
+          description: Inactive account (USER_INACTIVE) or not an admin (ADMIN_ACCESS_DENIED)
+        "429":
+          description: Too many attempts
+
   /auth/google:
     post:
       tags: [Auth]
-      summary: Sign in with Google ID token
+      summary: Sign in with Google ID token (disabled until GOOGLE_CLIENT_IDS is set)
       requestBody:
         required: true
         content:
@@ -654,61 +835,65 @@ paths:
         "200":
           description: User points balance and history
 
-  /points/clubs/{clubId}:
-    get:
+  /points/events/{eventId}/results:
+    post:
       tags: [Points]
-      summary: Get a club's total points and ledger history
+      summary: Declare event results (ADMIN / ORGANIZER)
+      security:
+        - BearerAuth: []
       parameters:
         - in: path
-          name: clubId
+          name: eventId
           required: true
           schema:
             type: string
             format: uuid
-      responses:
-        "200":
-          description: Club points balance and history
-
-  /points/awards:
-    post:
-      tags: [Points]
-      summary: Record a manual point award or correction (ADMIN / event ORGANIZER)
-      security:
-        - BearerAuth: []
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              required: [recipientType, recipientId, amount, note]
+              required: [mode, winners]
               properties:
-                recipientType:
+                mode:
                   type: string
-                  enum: [user, club]
-                recipientId:
-                  type: string
-                  format: uuid
-                amount:
-                  type: integer
-                reason:
-                  type: string
-                  enum: [MANUAL_AWARD, CORRECTION]
-                  default: MANUAL_AWARD
-                note:
-                  type: string
-                eventId:
-                  type: string
-                  format: uuid
-                  nullable: true
-                idempotencyKey:
-                  type: string
-                  nullable: true
+                winners:
+                  type: array
+                  items:
+                    type: object
       responses:
         "201":
-          description: Points awarded
+          description: Success
+    put:
+      tags: [Points]
+      summary: Revise event results (ADMIN / ORGANIZER)
+      security:
+        - BearerAuth: []
+      parameters:
+        - in: path
+          name: eventId
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [mode, winners]
+              properties:
+                mode:
+                  type: string
+                winners:
+                  type: array
+                  items:
+                    type: object
+      responses:
         "200":
-          description: Idempotent replay (already awarded)
+          description: Success
 
   /points/{entryId}/reverse:
     post:
@@ -737,27 +922,10 @@ paths:
         "409":
           description: Entry already reversed
 
-  /leaderboards/students:
-    get:
-      tags: [Leaderboards]
-      summary: Students leaderboard ranked by PointsLedger totals
-      parameters:
-        - in: query
-          name: limit
-          schema:
-            type: integer
-        - in: query
-          name: offset
-          schema:
-            type: integer
-      responses:
-        "200":
-          description: Ranked students list and optional myRank
-
   /leaderboards/clubs:
     get:
       tags: [Leaderboards]
-      summary: Clubs leaderboard ranked by PointsLedger totals
+      summary: Clubs leaderboard ranked strictly by admin ordering (no points)
       parameters:
         - in: query
           name: limit
@@ -769,4 +937,151 @@ paths:
             type: integer
       responses:
         "200":
-          description: Ranked clubs list
+          description: Ranked clubs list (no points exposed)
+    post:
+      tags: [Leaderboards]
+      summary: Add a club at the bottom of the ranking (ADMIN)
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name:
+                  type: string
+                description:
+                  type: string
+                logoUrl:
+                  type: string
+                note:
+                  type: string
+      responses:
+        "201":
+          description: Success
+
+  /leaderboards/clubs/{clubId}:
+    delete:
+      tags: [Leaderboards]
+      summary: Remove a club (ADMIN)
+      security:
+        - BearerAuth: []
+      parameters:
+        - in: path
+          name: clubId
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Success
+
+  /leaderboards/clubs/{clubId}/move:
+    patch:
+      tags: [Leaderboards]
+      summary: Move a club up/down or to a 1-based rank position (ADMIN)
+      security:
+        - BearerAuth: []
+      parameters:
+        - in: path
+          name: clubId
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                direction:
+                  type: string
+                  enum: [up, down]
+                steps:
+                  type: integer
+                  minimum: 1
+                position:
+                  type: integer
+                  minimum: 1
+                note:
+                  type: string
+      responses:
+        "200":
+          description: Success
+
+  /leaderboards/clubs/order:
+    put:
+      tags: [Leaderboards]
+      summary: Set club ranking order (ADMIN)
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [orderedClubIds]
+              properties:
+                orderedClubIds:
+                  type: array
+                  items:
+                    type: string
+                    format: uuid
+                note:
+                  type: string
+      responses:
+        "200":
+          description: Success
+
+  /leaderboards/clubs/tie-order:
+    put:
+      tags: [Leaderboards]
+      summary: Alias for /leaderboards/clubs/order (ADMIN)
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [orderedClubIds]
+              properties:
+                orderedClubIds:
+                  type: array
+                  items:
+                    type: string
+                    format: uuid
+                note:
+                  type: string
+      responses:
+        "200":
+          description: Success
+
+  /leaderboards/clubs/audit:
+    get:
+      tags: [Leaderboards]
+      summary: Ranking audit history without points (ADMIN)
+      security:
+        - BearerAuth: []
+      responses:
+        "200":
+          description: Success
+
+  /qr/render:
+    get:
+      tags: [QR]
+      summary: Render a QR payload as SVG
+      security:
+        - BearerAuth: []
+      responses:
+        "200":
+          description: Success
+

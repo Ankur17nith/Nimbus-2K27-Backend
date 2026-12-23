@@ -6,22 +6,25 @@ import {
 } from "../middleware/auth.middleware.js";
 import {
   addClub,
-  editClubPoints,
   getAuditHistory,
   getClubsLeaderboard,
+  moveClub,
   removeClub,
+  reorderClubs,
   reorderTiedClubs,
 } from "../controllers/leaderboard.controller.js";
 
 const router = express.Router();
 
 // Club Leaderboard is the only leaderboard in the app.
-// Students/guests can only view it; all write & audit endpoints require ADMIN.
+// Club points are hidden and disabled even for admins; admins rank clubs manually
+// by moving them up/down or setting their order.
 router.get("/clubs", optionalAuth, getClubsLeaderboard);
 router.post("/clubs", requireAuth, requireRole("ADMIN"), addClub);
+router.put("/clubs/order", requireAuth, requireRole("ADMIN"), reorderClubs);
 router.put("/clubs/tie-order", requireAuth, requireRole("ADMIN"), reorderTiedClubs);
 router.get("/clubs/audit", requireAuth, requireRole("ADMIN"), getAuditHistory);
-router.patch("/clubs/:clubId/points", requireAuth, requireRole("ADMIN"), editClubPoints);
+router.patch("/clubs/:clubId/move", requireAuth, requireRole("ADMIN"), moveClub);
 router.delete("/clubs/:clubId", requireAuth, requireRole("ADMIN"), removeClub);
 
 export default router;

@@ -104,7 +104,6 @@ function formatLedgerEntry(row) {
   return {
     id: row.id,
     userId: row.userId ?? null,
-    clubId: row.clubId ?? null,
     amount: row.amount,
     reason: String(row.reason).toLowerCase(),
     note: row.note ?? null,
@@ -200,22 +199,6 @@ export async function getUserTotalPoints(userId, client) {
 }
 
 /**
- * Returns the club's total points balance summed from the append-only ledger.
- *
- * @param {string} clubId
- * @param {any} [client]
- * @returns {Promise<number>}
- */
-export async function getClubTotalPoints(clubId, client) {
-  const db = client ?? (await defaultGetDb());
-  const result = await db.pointsLedger.aggregate({
-    where: { clubId },
-    _sum: { amount: true },
-  });
-  return result._sum.amount ?? 0;
-}
-
-/**
  * Returns paginated points history entries for a user.
  *
  * @param {string} userId
@@ -245,46 +228,6 @@ export async function getUserPointsHistory(
   };
 }
 
-/**
- * Returns paginated points history entries for a club.
- *
- * @param {string} clubId
- * @param {{ limit?: number, offset?: number }} [options]
- * @param {any} [client]
- */
-export async function getClubPointsHistory(
-  clubId,
-  { limit = 20, offset = 0 } = {},
-  client
-) {
-  const db = client ?? (await defaultGetDb());
-  const club = await db.club.findUnique({
-    where: { id: clubId },
-    select: { id: true, name: true, isActive: true, deletedAt: true },
-  });
-
-  if (!club || !club.isActive || club.deletedAt !== null) {
-    throw new HttpError(404, "Club not found");
-  }
-
-  const [items, totalPoints] = await Promise.all([
-    db.pointsLedger.findMany({
-      where: { clubId },
-      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-      take: limit,
-      skip: offset,
-      select: LEDGER_ENTRY_SELECT,
-    }),
-    getClubTotalPoints(clubId, db),
-  ]);
-
-  return {
-    club: { id: club.id, name: club.name },
-    totalPoints,
-    items: items.map(formatLedgerEntry),
-  };
-}
-
 function buildWinnerNote({ mode, rank, teamName, eventTitle, customNote }) {
   let label;
   if (mode === "SOLO") {
@@ -297,6 +240,13 @@ function buildWinnerNote({ mode, rank, teamName, eventTitle, customNote }) {
   const teamPart = teamName ? ` (${teamName})` : "";
   const base = `${label}${teamPart} — ${eventTitle}`;
   return customNote ? `${base}: ${customNote}` : base;
+}
+
+/** Serialises result changes for one event until the transaction ends. */
+async function lockEvent(tx, eventId) {
+  if (tx.$queryRaw) {
+    await tx.$queryRaw`SELECT id FROM events WHERE id = ${eventId}::uuid FOR UPDATE`;
+  }
 }
 
 /**
@@ -376,22 +326,6 @@ export function createPointsService({ getDb = defaultGetDb } = {}) {
       const db = await getDb();
       const event = await loadAndValidateForResults(db, eventId, input.winners, actor);
 
-      const existingBonuses = await db.pointsLedger.findMany({
-        where: {
-          eventId,
-          reason: "WINNER_BONUS",
-          reversedBy: null,
-        },
-        select: { id: true },
-      });
-
-      if (existingBonuses.length > 0) {
-        throw new HttpError(
-          409,
-          "Results have already been declared for this event; use PUT to revise results"
-        );
-      }
-
       const calculated = calculateWinnerBonuses({
         tier: event.pointTier ?? "STANDARD",
         mode: input.mode,
@@ -399,6 +333,18 @@ export function createPointsService({ getDb = defaultGetDb } = {}) {
       });
 
       const entries = await db.$transaction(async (tx) => {
+        await lockEvent(tx, event.id);
+        const existingBonuses = await tx.pointsLedger.findMany({
+          where: { eventId, reason: "WINNER_BONUS", reversedBy: null },
+          select: { id: true },
+        });
+        if (existingBonuses.length > 0) {
+          throw new HttpError(
+            409,
+            "Results have already been declared for this event; use PUT to revise results"
+          );
+        }
+
         const created = [];
         for (const item of calculated) {
           const note = buildWinnerNote({
@@ -458,6 +404,7 @@ export function createPointsService({ getDb = defaultGetDb } = {}) {
       });
 
       const result = await db.$transaction(async (tx) => {
+        await lockEvent(tx, event.id);
         const activeBonuses = await tx.pointsLedger.findMany({
           where: {
             eventId,
@@ -472,7 +419,6 @@ export function createPointsService({ getDb = defaultGetDb } = {}) {
           const rev = await tx.pointsLedger.create({
             data: {
               userId: original.userId,
-              clubId: original.clubId,
               amount: -original.amount,
               reason: "REVERSAL",
               note: input.note
@@ -564,7 +510,6 @@ export function createPointsService({ getDb = defaultGetDb } = {}) {
         const reversal = await db.pointsLedger.create({
           data: {
             userId: original.userId,
-            clubId: original.clubId,
             amount: -original.amount,
             reason: "REVERSAL",
             note: note ?? `Reversal of entry ${original.id}`,
@@ -576,9 +521,7 @@ export function createPointsService({ getDb = defaultGetDb } = {}) {
           select: LEDGER_ENTRY_SELECT,
         });
 
-        const totalPoints = original.userId
-          ? await getUserTotalPoints(original.userId, db)
-          : await getClubTotalPoints(original.clubId, db);
+        const totalPoints = await getUserTotalPoints(original.userId, db);
 
         return {
           reversal: formatLedgerEntry(reversal),
@@ -595,8 +538,6 @@ export function createPointsService({ getDb = defaultGetDb } = {}) {
 
     getUserPointsHistory: (userId, opts) =>
       getDb().then((db) => getUserPointsHistory(userId, opts, db)),
-    getClubPointsHistory: (clubId, opts) =>
-      getDb().then((db) => getClubPointsHistory(clubId, opts, db)),
   };
 }
 

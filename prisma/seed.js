@@ -1,50 +1,44 @@
 import "dotenv/config";
 import { prisma } from "../src/lib/prisma.js";
+import { hashPassword } from "../src/utils/password.js";
+import { promoteUser } from "./promoteUser.js";
+
+// Development data only. The password comes from the environment, never from the repo.
+function readSeedPassword() {
+  if (process.env.NODE_ENV === "production") {
+    throw new Error("db:seed creates test accounts and must not run in production");
+  }
+  const password = process.env.SEED_PASSWORD ?? "";
+  if (password.length < 12) {
+    throw new Error("Set SEED_PASSWORD (at least 12 characters) before seeding");
+  }
+  return password;
+}
 
 async function seedUsers() {
-  const adminEmail =
-    process.env.POINTS_ADMIN_EMAIL || "admin@nimbus.local";
+  const passwordHash = await hashPassword(readSeedPassword());
+  const adminEmail = (process.env.POINTS_ADMIN_EMAIL || "admin@nimbus.local").trim().toLowerCase();
 
-  const admin = await prisma.user.upsert({
-    where: { email: adminEmail },
-    update: {
-      role: "ADMIN",
-      isActive: true,
-      emailVerified: true,
-    },
-    create: {
-      email: adminEmail,
-      passwordHash: "dev-only-replace-before-prod",
-      emailVerified: true,
-      name: "Nimbus Points Admin",
-      role: "ADMIN",
-      googleSub: null,
-    },
+  const admin = await promoteUser(prisma, {
+    email: adminEmail,
+    role: "ADMIN",
+    name: "Nimbus Points Admin",
+    passwordHash,
   });
 
-  const organizer = await prisma.user.upsert({
-    where: { email: "organizer@nimbus.local" },
-    update: { role: "ORGANIZER", isActive: true },
-    create: {
-      email: "organizer@nimbus.local",
-      passwordHash: "dev-only-replace-before-prod",
-      emailVerified: true,
-      name: "Event Organizer",
-      role: "ORGANIZER",
-      googleSub: null,
-    },
+  const organizer = await promoteUser(prisma, {
+    email: "organizer@nimbus.local",
+    role: "ORGANIZER",
+    name: "Event Organizer",
+    passwordHash,
   });
 
-  const student1 = await prisma.user.upsert({
-    where: { email: "student1@nimbus.local" },
-    update: { role: "STUDENT", isActive: true },
+  const student1 = await promoteUser(prisma, {
+    email: "student1@nimbus.local",
+    role: "STUDENT",
+    name: "Aarav Sharma",
+    passwordHash,
     create: {
-      email: "student1@nimbus.local",
-      passwordHash: "dev-only-replace-before-prod",
-      emailVerified: true,
-      name: "Aarav Sharma",
-      role: "STUDENT",
-      googleSub: null,
       studentProfile: {
         create: {
           rollNumber: "24BCE001",
@@ -56,16 +50,12 @@ async function seedUsers() {
     },
   });
 
-  const student2 = await prisma.user.upsert({
-    where: { email: "student2@nimbus.local" },
-    update: { role: "STUDENT", isActive: true },
+  const student2 = await promoteUser(prisma, {
+    email: "student2@nimbus.local",
+    role: "STUDENT",
+    name: "Diya Verma",
+    passwordHash,
     create: {
-      email: "student2@nimbus.local",
-      passwordHash: "dev-only-replace-before-prod",
-      emailVerified: true,
-      name: "Diya Verma",
-      role: "STUDENT",
-      googleSub: null,
       studentProfile: {
         create: {
           rollNumber: "24BEC014",

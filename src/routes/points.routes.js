@@ -1,8 +1,7 @@
 import express from "express";
-import { optionalAuth, requireAuth, requireRole } from "../middleware/auth.middleware.js";
+import { requireAuth, requireRole } from "../middleware/auth.middleware.js";
 import {
   declareResults,
-  getClubPoints,
   getMyPoints,
   reverseEntry,
   reviseResults,
@@ -11,7 +10,6 @@ import {
 const router = express.Router();
 
 router.get("/me", requireAuth, getMyPoints);
-router.get("/clubs/:clubId", optionalAuth, getClubPoints);
 router.post(
   "/events/:eventId/results",
   requireAuth,

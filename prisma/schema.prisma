@@ -13,8 +13,7 @@
 //  * Events are NEVER deleted. Use status = 'cancelled'. FKs that point at events use
 //    onDelete: Restrict, so history (attendance, points) can never be orphaned.
 //  * NO database triggers. CHECK constraints and partial indexes that Prisma cannot
-//    express live in prisma/manual_constraints.sql and are pasted into the first
-//    migration (see notes in that file).
+//    express are written as raw SQL inside prisma/migrations.
 
 // NOTE: the team's working copy uses "prisma-client-js", so that is kept here. The Prisma 7 docs
 // in the repo call it the legacy generator and recommend "prisma-client" (which emits TypeScript).
@@ -108,6 +107,7 @@ model User {
   pictureUrl    String?   @map("picture_url")
   role          UserRole  @default(STUDENT)
   isActive      Boolean   @default(true) @map("is_active")
+  tokenVersion  Int       @default(0) @map("token_version")
   lastLoginAt   DateTime? @map("last_login_at") @db.Timestamptz(3)
   createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt     DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
@@ -115,6 +115,7 @@ model User {
 
   studentProfile        StudentProfile?
   refreshTokens         RefreshToken[]
+  emailCodes            EmailCode[]
   memberships           ClubMembership[]
   eventsCreated         Event[]                @relation("EventCreator")
   organizerOf           EventOrganizer[]       @relation("OrganizerUser")
@@ -150,6 +151,7 @@ model RefreshToken {
   tokenHash String    @unique @map("token_hash")
   expiresAt DateTime  @map("expires_at") @db.Timestamptz(3)
   revokedAt DateTime? @map("revoked_at") @db.Timestamptz(3)
+  rotatedAt DateTime? @map("rotated_at") @db.Timestamptz(3)
   userAgent String?   @map("user_agent")
   createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
 
@@ -158,6 +160,23 @@ model RefreshToken {
   @@index([userId]) // issue 6: Member 3's lookups by user
   @@index([expiresAt])
   @@map("refresh_tokens")
+}
+
+// One live verification / password-reset code per user and purpose (stored as an HMAC).
+model EmailCode {
+  userId          String   @map("user_id") @db.Uuid
+  purpose         String
+  codeHash        String   @map("code_hash")
+  expiresAt       DateTime @map("expires_at") @db.Timestamptz(3)
+  attempts        Int      @default(0)
+  sentAt          DateTime @map("sent_at") @db.Timestamptz(3)
+  windowStartedAt DateTime @map("window_started_at") @db.Timestamptz(3)
+  sendsInWindow   Int      @default(1) @map("sends_in_window")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([userId, purpose])
+  @@map("email_codes")
 }
 
 // ---------------------------------------------------------------- clubs
