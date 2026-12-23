@@ -39,7 +39,7 @@ Email sign-in is the active method. Google sign-in stays in the API but answers 
 
 * `GET /events?status=all&limit=20` (attach `Authorization: Bearer <token>` if signed in so `attendance.hasMarked` is populated).
 * Show the **Mark Attendance** button when `event.attendance.canMarkAttendance == true`.
-* Display `event.points` as the reward badge.
+* Display `event.pointTier` (`small` / `standard` / `flagship` — winner pools of 60 / 120 / 180, with +15 attendance, 75% solo cap, and +15 minimum winner floor).
 * Note: Showing/hiding the CTA is UX only; the backend enforces all rules on `POST /attendance/scan`.
 
 ---
@@ -90,12 +90,18 @@ Send the scanned string and a persistent per-install/device ID:
 
 ---
 
-## 5. Tab 2 — Leaderboards & Points
+## 5. Tab 2 — Club Leaderboard & My Points
 
-  * Returns `items[]` with `rank`, `id`, `name`, `pictureUrl`, `department`, `yearOfStudy`, `totalPoints`, plus `myRank` when authenticated.
 * **Clubs Leaderboard:** `GET /leaderboards/clubs?limit=20&offset=0`
-  * Returns `items[]` with `rank`, `id`, `name`, `logoUrl`, `totalPoints`.
-* **Points History:** `GET /points/me?limit=20&offset=0`.
+  * Returns `items[]` with `rank`, `id`, `name`, `description`, `logoUrl`.
+  * **No club points are shown or accessible** (even to admins). Clubs are ranked strictly by admin ordering.
+* **Admin Club Ranking:**
+  * Add club: `POST /leaderboards/clubs` (`{ "name", "description?", "logoUrl?", "note?" }` — `initialPoints`/`points` are rejected with `400`).
+  * Move club up/down or to rank: `PATCH /leaderboards/clubs/:clubId/move` (`{ "direction": "up" | "down", "steps"?: 1 }` or `{ "position": 1 }`).
+  * Set full/partial order: `PUT /leaderboards/clubs/order` (`{ "orderedClubIds": ["..."], "note?" }`; `/clubs/tie-order` also aliases this).
+  * Remove club: `DELETE /leaderboards/clubs/:clubId`.
+  * Audit history (no points): `GET /leaderboards/clubs/audit?limit=20&offset=0`.
+* **My Points History (Student):** `GET /points/me?limit=20&offset=0`.
 
 ---
 

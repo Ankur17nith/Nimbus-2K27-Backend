@@ -9,18 +9,18 @@ async function defaultGetDb() {
 }
 
 /**
- * Sorts clubs by totalPoints DESC, then admin-configured tieBreakOrder ASC,
- * then name ASC, then id ASC. Assigns standard competition ranks (1, 1, 3...).
+ * Sorts clubs by admin-configured rank order (tieBreakOrder ASC),
+ * then name ASC, then id ASC. Assigns sequential ranks (1, 2, 3...).
  *
- * @template {{ id: string, name: string, totalPoints: number, tieBreakOrder?: number }} T
+ * Club points are intentionally hidden and disabled — even admins rank clubs
+ * manually by moving them up/down or setting their order.
+ *
+ * @template {{ id: string, name: string, tieBreakOrder?: number }} T
  * @param {T[]} entries
  * @returns {Array<T & { rank: number }>}
  */
 export function rankEntries(entries) {
   const sorted = [...entries].sort((a, b) => {
-    if (b.totalPoints !== a.totalPoints) {
-      return b.totalPoints - a.totalPoints;
-    }
     const orderA = a.tieBreakOrder ?? 0;
     const orderB = b.tieBreakOrder ?? 0;
     if (orderA !== orderB) {
@@ -33,19 +33,20 @@ export function rankEntries(entries) {
     return String(a.id).localeCompare(String(b.id));
   });
 
-  let currentRank = 0;
-  let lastPoints = null;
+  return sorted.map((entry, index) => ({
+    ...entry,
+    rank: index + 1,
+  }));
+}
 
-  return sorted.map((entry, index) => {
-    if (lastPoints === null || entry.totalPoints !== lastPoints) {
-      currentRank = index + 1;
-      lastPoints = entry.totalPoints;
-    }
-    return {
-      ...entry,
-      rank: currentRank,
-    };
-  });
+function formatClubItem(club, rank) {
+  return {
+    rank,
+    id: club.id,
+    name: club.name,
+    description: club.description ?? null,
+    logoUrl: club.logoUrl ?? null,
+  };
 }
 
 function requireAdminActor(actor) {
@@ -71,8 +72,6 @@ function formatAuditEntry(row) {
         }
       : null,
     action: String(row.action).toLowerCase(),
-    previousPoints: row.previousPoints ?? null,
-    newPoints: row.newPoints ?? null,
     previousOrder: row.previousOrder ?? null,
     newOrder: row.newOrder ?? null,
     note: row.note ?? null,
@@ -82,27 +81,80 @@ function formatAuditEntry(row) {
 
 /**
  * Creates the Club Leaderboard service (the only leaderboard in the app).
+ * Club points are not stored, returned, or editable — even by admins.
  * @param {{ getDb?: () => Promise<any>, now?: () => Date }} [deps]
  */
 export function createLeaderboardService({
   getDb = defaultGetDb,
   now = () => new Date(),
 } = {}) {
-  async function getClubPointsSum(db, clubId) {
-    const rows = await db.clubLeaderboardAudit.findMany({
-      where: { clubId, newPoints: { not: null } },
-      orderBy: { createdAt: "desc" },
-      select: { clubId: true, newPoints: true },
+  async function loadOrderedActiveClubs(client) {
+    const clubs = await client.club.findMany({
+      where: { isActive: true, deletedAt: null },
+      select: {
+        id: true,
+        name: true,
+        description: true,
+        logoUrl: true,
+        tieBreakOrder: true,
+      },
     });
-    const match = rows.find(
-      (r) => (r.clubId ?? clubId) === clubId && typeof r.newPoints === "number"
-    );
-    return match?.newPoints ?? 0;
+    return rankEntries(clubs);
+  }
+
+  async function applyOrderWithAudit(tx, orderedClubs, actor, note, buildNote) {
+    const audits = [];
+    for (let i = 0; i < orderedClubs.length; i += 1) {
+      const club = orderedClubs[i];
+      const previousOrder = club.tieBreakOrder ?? 0;
+      const newOrder = i;
+      if (previousOrder === newOrder) continue;
+
+      await tx.club.update({
+        where: { id: club.id },
+        data: { tieBreakOrder: newOrder },
+      });
+
+      const audit = await tx.clubLeaderboardAudit.create({
+        data: {
+          clubId: club.id,
+          adminId: actor.id,
+          action: "REORDER_TIED",
+          previousOrder,
+          newOrder,
+          note: note ?? buildNote(club, previousOrder, newOrder),
+        },
+        select: {
+          id: true,
+          clubId: true,
+          adminId: true,
+          action: true,
+          previousOrder: true,
+          newOrder: true,
+          createdAt: true,
+        },
+      });
+      audits.push(audit);
+    }
+    return audits;
+  }
+
+  function formatAuditSummary(a) {
+    return {
+      id: a.id,
+      clubId: a.clubId,
+      adminId: a.adminId,
+      action: String(a.action).toLowerCase(),
+      previousOrder: a.previousOrder,
+      newOrder: a.newOrder,
+      createdAt: a.createdAt ? a.createdAt.toISOString() : now().toISOString(),
+    };
   }
 
   return {
     /**
-     * Clubs leaderboard aggregated from ClubLeaderboardAudit, ordered by points and tieBreakOrder.
+     * Public clubs leaderboard ordered strictly by admin rank order.
+     * No points are exposed.
      * @param {{ limit?: number, offset?: number }} [options]
      */
     async getClubsLeaderboard({
@@ -112,41 +164,10 @@ export function createLeaderboardService({
       const db = await getDb();
       const currentTime = now();
 
-      const [clubs, audits] = await Promise.all([
-        db.club.findMany({
-          where: { isActive: true, deletedAt: null },
-          select: {
-            id: true,
-            name: true,
-            logoUrl: true,
-            tieBreakOrder: true,
-          },
-        }),
-        db.clubLeaderboardAudit.findMany({
-          where: { newPoints: { not: null } },
-          orderBy: { createdAt: "desc" },
-          select: { clubId: true, newPoints: true },
-        }),
-      ]);
-
-      const pointsByClub = new Map();
-      for (const row of audits) {
-        if (typeof row.newPoints === "number" && !pointsByClub.has(row.clubId)) {
-          pointsByClub.set(row.clubId, row.newPoints);
-        }
-      }
-
-      const ranked = rankEntries(
-        clubs.map((c) => ({
-          id: c.id,
-          name: c.name,
-          logoUrl: c.logoUrl ?? null,
-          tieBreakOrder: c.tieBreakOrder ?? 0,
-          totalPoints: pointsByClub.get(c.id) ?? 0,
-        }))
-      );
-
-      const pageItems = ranked.slice(offset, offset + limit);
+      const ranked = await loadOrderedActiveClubs(db);
+      const pageItems = ranked
+        .slice(offset, offset + limit)
+        .map((c) => formatClubItem(c, c.rank));
 
       return {
         serverTime: currentTime.toISOString(),
@@ -162,11 +183,18 @@ export function createLeaderboardService({
     },
 
     /**
-     * Admin-only: adds a new club to the leaderboard (with optional initial points)
-     * and records an audit entry.
+     * Admin-only: adds a new club (or reactivates a removed club with the same name)
+     * at the end of the ranking and records an audit entry.
      */
     async addClub(input, actor) {
       requireAdminActor(actor);
+      if (input.initialPoints !== undefined || input.points !== undefined) {
+        throw new HttpError(
+          400,
+          "Club points are disabled; clubs are ranked manually by admins"
+        );
+      }
+
       const db = await getDb();
 
       const existing = await db.club.findUnique({
@@ -178,6 +206,8 @@ export function createLeaderboardService({
       }
 
       const result = await db.$transaction(async (tx) => {
+        const activeClubs = await loadOrderedActiveClubs(tx);
+        const nextOrder = activeClubs.length;
         const clubSelect = {
           id: true,
           name: true,
@@ -185,13 +215,14 @@ export function createLeaderboardService({
           logoUrl: true,
           tieBreakOrder: true,
         };
+
         const club = existing
           ? await tx.club.update({
               where: { id: existing.id },
               data: {
                 description: input.description,
                 logoUrl: input.logoUrl,
-                tieBreakOrder: 0,
+                tieBreakOrder: nextOrder,
                 isActive: true,
                 deletedAt: null,
               },
@@ -202,7 +233,7 @@ export function createLeaderboardService({
                 name: input.name,
                 description: input.description,
                 logoUrl: input.logoUrl,
-                tieBreakOrder: 0,
+                tieBreakOrder: nextOrder,
                 isActive: true,
               },
               select: clubSelect,
@@ -213,9 +244,7 @@ export function createLeaderboardService({
             clubId: club.id,
             adminId: actor.id,
             action: "ADD_CLUB",
-            previousPoints: 0,
-            newPoints: input.initialPoints,
-            newOrder: 0,
+            newOrder: nextOrder,
             note: input.note ?? `Added club ${club.name}`,
           },
           select: {
@@ -226,14 +255,11 @@ export function createLeaderboardService({
           },
         });
 
-        return { club, audit };
+        return { club, rank: nextOrder + 1, audit };
       });
 
       return {
-        club: {
-          ...result.club,
-          totalPoints: input.initialPoints,
-        },
+        club: formatClubItem(result.club, result.rank),
         audit: {
           id: result.audit.id,
           adminId: result.audit.adminId,
@@ -246,8 +272,8 @@ export function createLeaderboardService({
     },
 
     /**
-     * Admin-only: removes (soft-deactivates) a club from the leaderboard
-     * and records an audit entry.
+     * Admin-only: removes (soft-deactivates) a club from the leaderboard,
+     * compacts remaining ranks, and records an audit entry.
      */
     async removeClub(clubId, { note = null } = {}, actor) {
       requireAdminActor(actor);
@@ -262,7 +288,6 @@ export function createLeaderboardService({
       }
 
       const currentTime = now();
-      const previousPoints = await getClubPointsSum(db, clubId);
 
       const audit = await db.$transaction(async (tx) => {
         await tx.club.update({
@@ -273,12 +298,11 @@ export function createLeaderboardService({
           },
         });
 
-        return tx.clubLeaderboardAudit.create({
+        const removeAudit = await tx.clubLeaderboardAudit.create({
           data: {
             clubId,
             adminId: actor.id,
             action: "REMOVE_CLUB",
-            previousPoints,
             previousOrder: club.tieBreakOrder ?? 0,
             note: note ?? `Removed club ${club.name}`,
           },
@@ -289,6 +313,18 @@ export function createLeaderboardService({
             adminId: true,
           },
         });
+
+        const remaining = await loadOrderedActiveClubs(tx);
+        for (let i = 0; i < remaining.length; i += 1) {
+          if ((remaining[i].tieBreakOrder ?? 0) !== i) {
+            await tx.club.update({
+              where: { id: remaining[i].id },
+              data: { tieBreakOrder: i },
+            });
+          }
+        }
+
+        return removeAudit;
       });
 
       return {
@@ -306,144 +342,120 @@ export function createLeaderboardService({
     },
 
     /**
-     * Admin-only: sets a club's points to a specific total by appending a delta
-     * entry to PointsLedger and recording an audit entry.
+     * Admin-only: moves a single club up or down in the ranking (or to an explicit
+     * 1-based position) and records audit entries for affected ranks.
      */
-    async editClubPoints(clubId, { points, note = null }, actor) {
+    async moveClub(clubId, { direction = null, steps = 1, position = null, note = null }, actor) {
       requireAdminActor(actor);
       const db = await getDb();
-
-      const club = await db.club.findUnique({
-        where: { id: clubId },
-        select: { id: true, name: true, isActive: true, deletedAt: true },
-      });
-      if (!club || !club.isActive || club.deletedAt !== null) {
-        throw new HttpError(404, "Club not found");
-      }
 
       const result = await db.$transaction(async (tx) => {
-        const previousPoints = await getClubPointsSum(tx, clubId);
+        const ordered = await loadOrderedActiveClubs(tx);
+        const currentIndex = ordered.findIndex((c) => c.id === clubId);
+        if (currentIndex === -1) {
+          throw new HttpError(404, "Club not found");
+        }
 
-        const audit = await tx.clubLeaderboardAudit.create({
-          data: {
-            clubId,
-            adminId: actor.id,
-            action: "EDIT_POINTS",
-            previousPoints,
-            newPoints: points,
-            note: note ?? `Updated points from ${previousPoints} to ${points}`,
-          },
-          select: {
-            id: true,
-            action: true,
-            previousPoints: true,
-            newPoints: true,
-            createdAt: true,
-            adminId: true,
-          },
-        });
+        let targetIndex;
+        if (position !== null && position !== undefined) {
+          targetIndex = Math.max(0, Math.min(ordered.length - 1, position - 1));
+        } else if (direction === "up") {
+          targetIndex = Math.max(0, currentIndex - steps);
+        } else {
+          targetIndex = Math.min(ordered.length - 1, currentIndex + steps);
+        }
 
-        return { previousPoints, audit };
+        const [moved] = ordered.splice(currentIndex, 1);
+        ordered.splice(targetIndex, 0, moved);
+
+        const audits = await applyOrderWithAudit(
+          tx,
+          ordered,
+          actor,
+          note,
+          (club, prevOrder, nextOrder) =>
+            `Moved ${club.name} from rank ${prevOrder + 1} to ${nextOrder + 1}`
+        );
+
+        return {
+          clubId,
+          previousRank: currentIndex + 1,
+          newRank: targetIndex + 1,
+          items: ordered.map((c, idx) => formatClubItem(c, idx + 1)),
+          audits,
+        };
       });
 
       return {
-        clubId,
-        previousPoints: result.previousPoints,
-        totalPoints: points,
-        audit: {
-          id: result.audit.id,
-          adminId: result.audit.adminId,
-          action: String(result.audit.action).toLowerCase(),
-          createdAt: result.audit.createdAt
-            ? result.audit.createdAt.toISOString()
-            : now().toISOString(),
-        },
+        clubId: result.clubId,
+        previousRank: result.previousRank,
+        newRank: result.newRank,
+        items: result.items,
+        audits: result.audits.map(formatAuditSummary),
       };
     },
 
     /**
-     * Admin-only: sets manual tie-break order for tied clubs and records audit entries.
+     * Admin-only: sets explicit club ranking order and records audit entries.
+     * Any active clubs omitted from `orderedClubIds` remain after them in their existing order.
      */
-    async reorderTiedClubs({ orderedClubIds, note = null }, actor) {
+    async reorderClubs({ orderedClubIds, note = null }, actor) {
       requireAdminActor(actor);
       const db = await getDb();
 
-      const clubs = await db.club.findMany({
-        where: {
-          id: { in: orderedClubIds },
-          isActive: true,
-          deletedAt: null,
-        },
-        select: { id: true, name: true, tieBreakOrder: true },
-      });
-
-      const byId = new Map(clubs.map((c) => [c.id, c]));
-      for (const id of orderedClubIds) {
-        if (!byId.has(id)) {
-          throw new HttpError(404, `Club '${id}' not found or inactive`);
+      const result = await db.$transaction(async (tx) => {
+        const activeClubs = await loadOrderedActiveClubs(tx);
+        const byId = new Map(activeClubs.map((c) => [c.id, c]));
+        for (const id of orderedClubIds) {
+          if (!byId.has(id)) {
+            throw new HttpError(404, `Club '${id}' not found or inactive`);
+          }
         }
-      }
 
-      const audits = await db.$transaction(async (tx) => {
-        const created = [];
-        for (let i = 0; i < orderedClubIds.length; i += 1) {
-          const clubId = orderedClubIds[i];
-          const club = byId.get(clubId);
-          const previousOrder = club.tieBreakOrder ?? 0;
-          const newOrder = i;
+        const specifiedSet = new Set(orderedClubIds);
+        const ordered = [
+          ...orderedClubIds.map((id) => byId.get(id)),
+          ...activeClubs.filter((c) => !specifiedSet.has(c.id)),
+        ];
 
-          await tx.club.update({
-            where: { id: clubId },
-            data: { tieBreakOrder: newOrder },
-          });
+        const audits = await applyOrderWithAudit(
+          tx,
+          ordered,
+          actor,
+          note,
+          (club, _prevOrder, nextOrder) =>
+            `Set rank ${nextOrder + 1} for ${club.name}`
+        );
 
-          const audit = await tx.clubLeaderboardAudit.create({
-            data: {
-              clubId,
-              adminId: actor.id,
-              action: "REORDER_TIED",
-              previousOrder,
-              newOrder,
-              note: note ?? `Set tie-break order to ${newOrder} for ${club.name}`,
-            },
-            select: {
-              id: true,
-              clubId: true,
-              adminId: true,
-              action: true,
-              previousOrder: true,
-              newOrder: true,
-              createdAt: true,
-            },
-          });
-          created.push(audit);
-        }
-        return created;
+        return {
+          items: ordered.map((c, idx) => formatClubItem(c, idx + 1)),
+          audits,
+        };
       });
 
       return {
-        updatedCount: audits.length,
+        updatedCount: result.audits.length,
         orderedClubIds,
-        audits: audits.map((a) => ({
-          id: a.id,
-          clubId: a.clubId,
-          adminId: a.adminId,
-          action: String(a.action).toLowerCase(),
-          previousOrder: a.previousOrder,
-          newOrder: a.newOrder,
-          createdAt: a.createdAt ? a.createdAt.toISOString() : now().toISOString(),
-        })),
+        items: result.items,
+        audits: result.audits.map(formatAuditSummary),
       };
     },
 
+    /** Alias kept for backwards compatibility with callers using `reorderTiedClubs`. */
+    reorderTiedClubs(input, actor) {
+      return this.reorderClubs(input, actor);
+    },
+
     /**
-     * Admin-only: lists audit entries showing which admin changed the club leaderboard and when.
+     * Admin-only: lists audit entries showing which admin changed the club leaderboard
+     * ranking and when. Points fields and legacy point-edit entries are excluded.
      */
     async getAuditHistory({ limit = DEFAULT_LEADERBOARD_LIMIT, offset = 0 } = {}, actor) {
       requireAdminActor(actor);
       const db = await getDb();
 
       const items = await db.clubLeaderboardAudit.findMany({
+        where: { action: { not: "EDIT_POINTS" } },
         orderBy: [{ createdAt: "desc" }, { id: "desc" }],
         take: limit,
         skip: offset,
@@ -452,8 +464,6 @@ export function createLeaderboardService({
           clubId: true,
           adminId: true,
           action: true,
-          previousPoints: true,
-          newPoints: true,
           previousOrder: true,
           newOrder: true,
           note: true,

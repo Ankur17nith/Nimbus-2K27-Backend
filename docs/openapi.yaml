@@ -925,7 +925,7 @@ paths:
   /leaderboards/clubs:
     get:
       tags: [Leaderboards]
-      summary: Clubs leaderboard ranked by admin-set points
+      summary: Clubs leaderboard ranked strictly by admin ordering (no points)
       parameters:
         - in: query
           name: limit
@@ -937,10 +937,10 @@ paths:
             type: integer
       responses:
         "200":
-          description: Ranked clubs list
+          description: Ranked clubs list (no points exposed)
     post:
       tags: [Leaderboards]
-      summary: Add a club (ADMIN)
+      summary: Add a club at the bottom of the ranking (ADMIN)
       security:
         - BearerAuth: []
       requestBody:
@@ -952,6 +952,12 @@ paths:
               required: [name]
               properties:
                 name:
+                  type: string
+                description:
+                  type: string
+                logoUrl:
+                  type: string
+                note:
                   type: string
       responses:
         "201":
@@ -974,10 +980,10 @@ paths:
         "200":
           description: Success
 
-  /leaderboards/clubs/{clubId}/points:
+  /leaderboards/clubs/{clubId}/move:
     patch:
       tags: [Leaderboards]
-      summary: Set a club's points (ADMIN)
+      summary: Move a club up/down or to a 1-based rank position (ADMIN)
       security:
         - BearerAuth: []
       parameters:
@@ -993,18 +999,26 @@ paths:
           application/json:
             schema:
               type: object
-              required: [points]
               properties:
-                points:
+                direction:
+                  type: string
+                  enum: [up, down]
+                steps:
                   type: integer
+                  minimum: 1
+                position:
+                  type: integer
+                  minimum: 1
+                note:
+                  type: string
       responses:
         "200":
           description: Success
 
-  /leaderboards/clubs/tie-order:
+  /leaderboards/clubs/order:
     put:
       tags: [Leaderboards]
-      summary: Order tied clubs (ADMIN)
+      summary: Set club ranking order (ADMIN)
       security:
         - BearerAuth: []
       requestBody:
@@ -1019,6 +1033,34 @@ paths:
                   type: array
                   items:
                     type: string
+                    format: uuid
+                note:
+                  type: string
+      responses:
+        "200":
+          description: Success
+
+  /leaderboards/clubs/tie-order:
+    put:
+      tags: [Leaderboards]
+      summary: Alias for /leaderboards/clubs/order (ADMIN)
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [orderedClubIds]
+              properties:
+                orderedClubIds:
+                  type: array
+                  items:
+                    type: string
+                    format: uuid
+                note:
+                  type: string
       responses:
         "200":
           description: Success
@@ -1026,7 +1068,7 @@ paths:
   /leaderboards/clubs/audit:
     get:
       tags: [Leaderboards]
-      summary: Audit history (ADMIN)
+      summary: Ranking audit history without points (ADMIN)
       security:
         - BearerAuth: []
       responses:
