@@ -18,8 +18,11 @@ All responses follow a consistent JSON envelope:
 
 Email sign-in is the active method. Google sign-in stays in the API but answers `503` until the backend sets `GOOGLE_CLIENT_IDS`.
 
-1. **Sign up:** `POST /auth/register` with `{ "email", "password" (8-128 chars), "name" }` returns `201` and a session (same shape as login). Errors: `409 EMAIL_ALREADY_REGISTERED`, `403 RESERVED_EMAIL` (admin addresses), `403 DISALLOWED_EMAIL_DOMAIN`.
-2. **Sign in:** `POST /auth/login` with `{ "email", "password" }`. From the Admin Login screen also send `"loginAs": "admin"`; non-admins get `403 ADMIN_ACCESS_DENIED`. Wrong email or password is always `401 INVALID_CREDENTIALS` (same message for both). After 10 failed attempts for one email the API answers `429` for 15 minutes.
+1. **Sign up:** `POST /auth/register` with `{ "email", "password" (8-128 chars), "name" }` returns `201` and `{ "verificationRequired": true, "email" }`. There are **no tokens yet**. Show a code screen.
+   Then `POST /auth/verify-email` with `{ "email", "password", "code" }` returns a session. `400 INVALID_CODE` means wrong or expired (10 minutes, 5 guesses). `POST /auth/resend-verification` `{ "email" }` sends another (at most once a minute, 5 an hour).
+2. **Sign in:** `POST /auth/login` with `{ "email", "password" }` (add `"loginAs": "admin"` from Admin Login). `403 EMAIL_NOT_VERIFIED` means go to the code screen and resend. Only failed attempts are limited.
+   **Forgot password:** `POST /auth/forgot-password` `{ "email" }`, then `POST /auth/reset-password` `{ "email", "code", "password" }`, then sign in.
+   **Change password:** `POST /auth/change-password` (signed in) `{ "currentPassword", "newPassword" }` returns a new session; store the new tokens.
 3. Use `user.redirectTo` (`student_home` or `admin_dashboard`) to pick the first screen.
    (Google, when enabled: `POST /auth/google` with `{ "idToken": "<google_id_token>" }`.)
 3. Store `accessToken` (in memory / secure storage) and `refreshToken` (in `flutter_secure_storage`).
@@ -89,7 +92,6 @@ Send the scanned string and a persistent per-install/device ID:
 
 ## 5. Tab 2 — Leaderboards & Points
 
-* **Students Leaderboard:** `GET /leaderboards/students?limit=20&offset=0`
   * Returns `items[]` with `rank`, `id`, `name`, `pictureUrl`, `department`, `yearOfStudy`, `totalPoints`, plus `myRank` when authenticated.
 * **Clubs Leaderboard:** `GET /leaderboards/clubs?limit=20&offset=0`
   * Returns `items[]` with `rank`, `id`, `name`, `logoUrl`, `totalPoints`.

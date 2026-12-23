@@ -46,7 +46,7 @@ There is no separate admin panel for updating points or club rankings. Write acc
 POINTS_ADMIN_EMAIL="your-admin-email@example.com"
 ```
 
-Seeded dev accounts get a real scrypt hash of `SEED_PASSWORD` (default `Nimbus#Dev2K27`, dev only; the seed refuses nothing, so never point it at a shared database). Sign in with `POST /auth/login` using the seeded email and that password.
+Seeded dev accounts use the password in `SEED_PASSWORD` (required, 12+ characters). `db:seed` refuses to run when `NODE_ENV=production`.
 
 Create the real admin (or reset its password) with `ADMIN_EMAIL=you@example.com ADMIN_PASSWORD='12+ characters' npm run seed:admin`. `POINTS_ADMIN_EMAIL` and `ADMIN_EMAIL` are reserved: public sign-up (`/auth/register`) refuses them, so nobody can claim an admin address first.
 
@@ -55,6 +55,9 @@ Create the real admin (or reset its password) with `ADMIN_EMAIL=you@example.com 
 1. `20261219074415_init_nimbus_schema` — initial schema and enums
 2. `20261221160000_attendance_points_and_device_guard` — attendance/points and device guard updates
 3. `20261222125226_email_auth_and_event_club_rankings` — added `password_hash`, made `google_sub` nullable, removed `club_id` from `points_ledger`, added `event_club_rankings` with `rank >= 1` check constraint
+4. `20261222150000_seniors_point_system`
+5. `20261222160000_club_leaderboard_admin`
+6. `20261223120000_email_codes_and_token_rotation` — `email_codes`, `refresh_tokens.rotated_at`; ends sessions of unverified accounts
 
 > **Rule:** Never edit a migration that has already been applied. Always create a new migration with `npx prisma migrate dev --name <change>` (or `--create-only` when adding raw SQL `CHECK` constraints).
 

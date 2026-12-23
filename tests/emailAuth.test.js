@@ -59,6 +59,31 @@ function makeDb() {
         return { ...u };
       },
     },
+    emailCode: (() => {
+      const rows = new Map();
+      const key = (r) => `${r.userId}:${r.purpose}`;
+      const matches = (r, w) =>
+        r &&
+        r.expiresAt > w.expiresAt.gt &&
+        (!w.attempts || r.attempts < w.attempts.lt) &&
+        (!w.codeHash || r.codeHash === w.codeHash);
+      return {
+        async findUnique({ where }) {
+          return rows.get(key(where.userId_purpose)) ?? null;
+        },
+        async upsert({ where, create, update }) {
+          const k = key(where.userId_purpose);
+          rows.set(k, rows.has(k) ? { ...rows.get(k), ...update } : create);
+        },
+        async updateMany({ where, data }) {
+          const r = rows.get(key(where));
+          if (!matches(r, where)) return { count: 0 };
+          if (data.attempts) r.attempts += 1;
+          else Object.assign(r, data);
+          return { count: 1 };
+        },
+      };
+    })(),
     refreshToken: {
       async updateMany() {
        return { count: 0 };
@@ -73,8 +98,19 @@ function makeDb() {
   return db;
 }
 
-function makeService(db = makeDb(), config = CONFIG) {
-  return createAuthService({ getDb: async () => db, now: () => T0, getConfig: () => config });
+function makeService(db = makeDb(), config = CONFIG, sent = []) {
+  return createAuthService({
+    getDb: async () => db,
+    now: () => T0,
+    getConfig: () => config,
+    sendCode: async (mail) => sent.push(mail),
+  });
+}
+
+/** Register, then confirm the emailed code. */
+async function signUp(service, sent, input) {
+  await service.registerWithEmail(input);
+  return service.verifyEmail({ email: input.email, password: input.password, code: sent.at(-1).code });
 }
 
 const is = (status, code) => (e) =>
@@ -131,26 +167,43 @@ describe("email auth validators", () => {
 });
 
 describe("auth.service: email register + login", () => {
-  it("registers a STUDENT, hashes the password, and issues a working token pair", async () => {
+  it("registers a pending STUDENT and issues tokens only after the code is confirmed", async () => {
     const db = makeDb();
-    const service = makeService(db);
-    const out = await service.registerWithEmail({ email: "sita@example.com", password: "longenough1", name: "Sita" });
+    const sent = [];
+    const service = makeService(db, CONFIG, sent);
+    const input = { email: "sita@example.com", password: "longenough1", name: "Sita" };
+    const pending = await service.registerWithEmail(input);
 
-    assert.equal(out.isNewUser, true);
-    assert.equal(out.user.role, "STUDENT");
-    assert.equal(out.user.emailVerified, false);
-    assert.ok(!("passwordHash" in out.user));
-    assert.equal(db._users[0].googleSub, null);
+    assert.equal(pending.verificationRequired, true);
+    assert.ok(!("accessToken" in pending));
+    assert.equal(db._refreshTokens.length, 0);
     assert.ok(db._users[0].passwordHash.startsWith("scrypt$"));
-    assert.equal(db._refreshTokens.length, 1);
+    await assert.rejects(service.loginWithEmail(input), is(403, "EMAIL_NOT_VERIFIED"));
+
+    const out = await service.verifyEmail({ ...input, code: sent[0].code });
+    assert.equal(out.user.emailVerified, true);
     const verified = verifyAccessToken(out.accessToken, { secret: CONFIG.accessSecret, issuer: CONFIG.issuer, nowMs: T0.getTime() });
-    assert.equal(verified.ok, true);
     assert.equal(verified.payload.sub, db._users[0].id);
   });
 
-  it("rejects a duplicate email with 409", async () => {
-    const service = makeService();
-    await service.registerWithEmail({ email: "a@b.co", password: "longenough1", name: "A" });
+  it("limits guesses per code and refuses a code paired with the wrong password", async () => {
+    const sent = [];
+    const service = makeService(makeDb(), CONFIG, sent);
+    const input = { email: "a@b.co", password: "longenough1", name: "A" };
+    await service.registerWithEmail(input);
+    const code = sent[0].code;
+    const wrongCode = code === "000000" ? "111111" : "000000";
+    await assert.rejects(service.verifyEmail({ ...input, password: "someoneelse1", code }), is(400, "INVALID_CODE"));
+    for (let i = 0; i < 5; i++) {
+      await assert.rejects(service.verifyEmail({ ...input, code: wrongCode }), is(400, "INVALID_CODE"));
+    }
+    await assert.rejects(service.verifyEmail({ ...input, code }), is(400, "INVALID_CODE"));
+  });
+
+  it("rejects a duplicate of a verified email with 409", async () => {
+    const sent = [];
+    const service = makeService(makeDb(), CONFIG, sent);
+    await signUp(service, sent, { email: "a@b.co", password: "longenough1", name: "A" });
     await assert.rejects(
       service.registerWithEmail({ email: "a@b.co", password: "otherpass12", name: "B" }),
       is(409, "EMAIL_ALREADY_REGISTERED")
@@ -170,8 +223,9 @@ describe("auth.service: email register + login", () => {
 
   it("admin login: an ADMIN with a password can use loginAs=admin; a student cannot", async () => {
     const db = makeDb();
-    const service = makeService(db);
-    await service.registerWithEmail({ email: "stu@b.co", password: "longenough1", name: "S" });
+    const sent = [];
+    const service = makeService(db, CONFIG, sent);
+    await signUp(service, sent, { email: "stu@b.co", password: "longenough1", name: "S" });
     await assert.rejects(
       service.loginWithEmail({ email: "stu@b.co", password: "longenough1", loginAs: "admin" }),
       is(403, "ADMIN_ACCESS_DENIED")
@@ -190,6 +244,7 @@ describe("auth.service: email register + login", () => {
   it("linking Google to an unverified email account drops the password set at sign-up", async () => {
     const db = makeDb();
     const service = createAuthService({
+      sendCode: async () => {},
       getDb: async () => db,
       now: () => T0,
       getConfig: () => loadAuthConfig({ JWT_ACCESS_SECRET: "x".repeat(40), GOOGLE_CLIENT_IDS: "cid" }),
@@ -206,9 +261,12 @@ describe("auth.service: email register + login", () => {
       if (args.where.googleSub) return null;
       return orig(args);
     })(db.user.findUnique);
+    let revocations = 0;
+    db.refreshToken.updateMany = async () => ({ count: ++revocations });
     await service.loginWithGoogle({ idToken: "t" });
     assert.equal(db._users[0].googleSub, "g-sub");
     assert.equal(db._users[0].passwordHash, null, "attacker password must not survive");
+    assert.equal(revocations, 1, "earlier sessions must be revoked");
   });
 
   it("enforces ALLOWED_EMAIL_DOMAINS when configured", async () => {
@@ -220,8 +278,9 @@ describe("auth.service: email register + login", () => {
 
   it("logs in with the right password and gives the SAME generic error for unknown email and wrong password", async () => {
     const db = makeDb();
-    const service = makeService(db);
-    await service.registerWithEmail({ email: "a@b.co", password: "longenough1", name: "A" });
+    const sent = [];
+    const service = makeService(db, CONFIG, sent);
+    await signUp(service, sent, { email: "a@b.co", password: "longenough1", name: "A" });
 
     const ok = await service.loginWithEmail({ email: "a@b.co", password: "longenough1" });
     assert.equal(ok.isNewUser, false);
@@ -244,8 +303,9 @@ describe("auth.service: email register + login", () => {
 
   it("blocks inactive accounts only after the password is proven", async () => {
     const db = makeDb();
-    const service = makeService(db);
-    await service.registerWithEmail({ email: "a@b.co", password: "longenough1", name: "A" });
+    const sent = [];
+    const service = makeService(db, CONFIG, sent);
+    await signUp(service, sent, { email: "a@b.co", password: "longenough1", name: "A" });
     db._users[0].isActive = false;
     await assert.rejects(service.loginWithEmail({ email: "a@b.co", password: "longenough1" }), is(403, "USER_INACTIVE"));
     await assert.rejects(service.loginWithEmail({ email: "a@b.co", password: "wrongwrong1" }), is(401, "INVALID_CREDENTIALS"));

@@ -5,6 +5,7 @@ const MAX_ID_TOKEN_LENGTH = 8192;
 const MAX_REFRESH_TOKEN_LENGTH = 512;
 const MAX_EMAIL_LENGTH = 254;
 const MAX_NAME_LENGTH = 100;
+const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 /**
@@ -73,7 +74,7 @@ function readEmail(body) {
     throw new HttpError(400, "Invalid request: 'email' is required");
   }
   const email = raw.trim().toLowerCase();
-  if (email.length > MAX_EMAIL_LENGTH || !EMAIL_REGEX.test(email)) {
+  if (email.length > MAX_EMAIL_LENGTH || CONTROL_CHARS.test(email) || !EMAIL_REGEX.test(email)) {
     throw new HttpError(400, "Invalid request: 'email' must be a valid email address");
   }
   return email;
@@ -97,23 +98,10 @@ function readLoginAs(body) {
 export function validateRegisterBody(body) {
   const email = readEmail(body);
 
-  const password = body.password;
-  if (
-    typeof password !== "string" ||
-    password.length < MIN_PASSWORD_LENGTH ||
-    password.length > MAX_PASSWORD_LENGTH
-  ) {
-    throw new HttpError(
-      400,
-      `Invalid request: 'password' must be ${MIN_PASSWORD_LENGTH}-${MAX_PASSWORD_LENGTH} characters`
-    );
-  }
-  if (password.trim() === "") {
-    throw new HttpError(400, "Invalid request: 'password' cannot be only spaces");
-  }
+  const password = readNewPassword(body.password);
 
   const name = typeof body.name === "string" ? body.name.trim() : "";
-  if (name === "" || name.length > MAX_NAME_LENGTH) {
+  if (name === "" || name.length > MAX_NAME_LENGTH || CONTROL_CHARS.test(name)) {
     throw new HttpError(
       400,
       `Invalid request: 'name' is required (at most ${MAX_NAME_LENGTH} characters)`
@@ -139,4 +127,55 @@ export function validateEmailLoginBody(body) {
     throw new HttpError(400, "Invalid request: 'password' is required");
   }
   return { email, password, loginAs: readLoginAs(body) };
+}
+
+function readNewPassword(password, field = "password") {
+  if (
+    typeof password !== "string" ||
+    password.length < MIN_PASSWORD_LENGTH ||
+    password.length > MAX_PASSWORD_LENGTH
+  ) {
+    throw new HttpError(
+      400,
+      `Invalid request: '${field}' must be ${MIN_PASSWORD_LENGTH}-${MAX_PASSWORD_LENGTH} characters`
+    );
+  }
+  if (password.trim() === "") {
+    throw new HttpError(400, `Invalid request: '${field}' cannot be only spaces`);
+  }
+  return password;
+}
+
+function readCode(body) {
+  const code = typeof body.code === "string" ? body.code.trim() : "";
+  if (!/^\d{6}$/.test(code)) {
+    throw new HttpError(400, "Invalid request: 'code' must be 6 digits");
+  }
+  return code;
+}
+
+export function validateEmailOnlyBody(body) {
+  return { email: readEmail(body) };
+}
+
+export function validateVerifyEmailBody(body) {
+  const { email, password } = validateEmailLoginBody(body);
+  return { email, password, code: readCode(body) };
+}
+
+export function validateResetPasswordBody(body) {
+  const email = readEmail(body);
+  return { email, code: readCode(body), password: readNewPassword(body.password) };
+}
+
+export function validateChangePasswordBody(body) {
+  const currentPassword = body?.currentPassword;
+  if (
+    typeof currentPassword !== "string" ||
+    currentPassword === "" ||
+    currentPassword.length > MAX_PASSWORD_LENGTH
+  ) {
+    throw new HttpError(400, "Invalid request: 'currentPassword' is required");
+  }
+  return { currentPassword, newPassword: readNewPassword(body.newPassword, "newPassword") };
 }

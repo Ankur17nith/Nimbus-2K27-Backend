@@ -24,17 +24,6 @@ export function createPointsController(
       }
     },
 
-    async getClubPoints(req, res, next) {
-      try {
-        const clubId = validateUuidParam(req.params?.clubId, "clubId");
-        const opts = validatePointsHistoryQuery(req.query);
-        const data = await pointsService.getClubPointsHistory(clubId, opts);
-        res.status(200).json({ success: true, data });
-      } catch (err) {
-        next(err);
-      }
-    },
-
     async declareResults(req, res, next) {
       try {
         const eventId = validateUuidParam(req.params?.eventId, "eventId");
@@ -85,7 +74,6 @@ export function createPointsController(
 const defaultController = createPointsController();
 
 export const getMyPoints = defaultController.getMyPoints;
-export const getClubPoints = defaultController.getClubPoints;
 export const declareResults = defaultController.declareResults;
 export const reviseResults = defaultController.reviseResults;
 export const reverseEntry = defaultController.reverseEntry;

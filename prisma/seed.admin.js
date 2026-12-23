@@ -1,6 +1,7 @@
 import "dotenv/config";
 import { prisma } from "../src/lib/prisma.js";
 import { MAX_PASSWORD_LENGTH } from "../src/utils/password.js";
+import { promoteUser } from "./promoteUser.js";
 import { hashPassword } from "../src/utils/password.js";
 
 /**
@@ -29,33 +30,16 @@ async function main() {
   const name = process.env.ADMIN_NAME?.trim() || "Nimbus Admin";
   const googleSub = process.env.ADMIN_GOOGLE_SUB?.trim() || null;
 
-  const admin = await prisma.user.upsert({
-    where: { email },
-    update: {
-      role: "ADMIN",
-      isActive: true,
-      deletedAt: null,
-      ...(passwordHash ? { passwordHash } : {}),
-      ...(googleSub ? { googleSub } : {}),
-    },
-    create: {
-      email,
-      name,
-      role: "ADMIN",
-      emailVerified: true,
-      isActive: true,
-      ...(passwordHash ? { passwordHash } : {}),
-      ...(googleSub ? { googleSub } : {}),
-    },
-    select: {
-      id: true,
-      email: true,
-      name: true,
-      role: true,
-    },
+  const admin = await promoteUser(prisma, {
+    email,
+    role: "ADMIN",
+    name,
+    passwordHash,
+    forcePassword: true,
+    extra: googleSub ? { googleSub } : {},
   });
 
-  console.log("Seeded admin user:", admin);
+  console.log("Seeded admin user:", { id: admin.id, email: admin.email, role: admin.role });
 }
 
 main()

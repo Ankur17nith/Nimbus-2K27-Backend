@@ -34,6 +34,7 @@ export function createRateLimiter({
   message = "Too many requests. Please wait a moment before trying again.",
   now = () => Date.now(),
   skip,
+  countIf,
 } = {}) {
   if (!Number.isInteger(windowMs) || windowMs <= 0) {
     throw new Error("windowMs must be a positive integer");
@@ -96,6 +97,17 @@ export function createRateLimiter({
     recent.push(currentMs);
     buckets.set(key, recent);
 
+    // With countIf, the slot is reserved now (so bursts cannot slip through) and
+    // returned afterwards if the response turns out not to count.
+    if (countIf) {
+      res.on("finish", () => {
+        if (countIf(res)) return;
+        const list = buckets.get(key);
+        const i = list ? list.indexOf(currentMs) : -1;
+        if (i !== -1) list.splice(i, 1);
+      });
+    }
+
     res.set("X-RateLimit-Limit", String(max));
     res.set("X-RateLimit-Remaining", String(Math.max(0, max - recent.length)));
     res.set(
@@ -125,7 +137,7 @@ export const scanUserRateLimiter = createRateLimiter({
 /** Per-IP scan throttle: guards against multiple accounts scanning from one device/network. */
 export const scanIpRateLimiter = createRateLimiter({
   windowMs: 60_000,
-  max: readPositiveLimit(process.env.SCAN_IP_RATE_LIMIT, 15),
+  max: readPositiveLimit(process.env.SCAN_IP_RATE_LIMIT, 300),
   keyGenerator: (req) => `scan:ip:${getClientIp(req)}`,
   message: "Too many scan attempts from this network or device. Please wait a minute.",
 });

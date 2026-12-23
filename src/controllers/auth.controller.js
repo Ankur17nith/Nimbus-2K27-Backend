@@ -1,6 +1,10 @@
 import * as defaultAuthService from "../services/auth.service.js";
 import {
+  validateChangePasswordBody,
   validateEmailLoginBody,
+  validateEmailOnlyBody,
+  validateResetPasswordBody,
+  validateVerifyEmailBody,
   validateGoogleLoginBody,
   validateRefreshTokenBody,
   validateRegisterBody,
@@ -15,7 +19,30 @@ export function createAuthController(authService = defaultAuthService) {
     res.set("Cache-Control", "no-store");
   }
 
+  function handle(validate, method, { withUser = false } = {}) {
+    return async (req, res, next) => {
+      try {
+        const input = validate(req.body);
+        const data = await authService[method]({
+          ...input,
+          ...(withUser ? { userId: req.user?.id } : {}),
+          userAgent: req.get?.("user-agent") ?? null,
+        });
+        noStore(res);
+        res.status(200).json({ success: true, data });
+      } catch (err) {
+        next(err);
+      }
+    };
+  }
+
   return {
+    verifyEmail: handle(validateVerifyEmailBody, "verifyEmail"),
+    resendVerification: handle(validateEmailOnlyBody, "resendVerification"),
+    forgotPassword: handle(validateEmailOnlyBody, "forgotPassword"),
+    resetPassword: handle(validateResetPasswordBody, "resetPassword"),
+    changePassword: handle(validateChangePasswordBody, "changePassword", { withUser: true }),
+
     /**
      * POST /api/v1/auth/google
      * Verifies a Google ID token and returns access + refresh tokens.
@@ -35,7 +62,7 @@ export function createAuthController(authService = defaultAuthService) {
 
     /**
      * POST /api/v1/auth/register
-     * Email sign-up. Returns access + refresh tokens (201).
+     * Email sign-up. Emails a verification code (201).
      */
     async register(req, res, next) {
       try {
@@ -144,3 +171,8 @@ export const refresh = defaultController.refresh;
 export const logout = defaultController.logout;
 export const logoutAll = defaultController.logoutAll;
 export const me = defaultController.me;
+export const verifyEmail = defaultController.verifyEmail;
+export const resendVerification = defaultController.resendVerification;
+export const forgotPassword = defaultController.forgotPassword;
+export const resetPassword = defaultController.resetPassword;
+export const changePassword = defaultController.changePassword;

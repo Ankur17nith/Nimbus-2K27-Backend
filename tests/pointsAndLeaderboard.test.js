@@ -1,3 +1,4 @@
+process.env.ALLOW_DEV_AUTH_HEADERS = "true";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 
