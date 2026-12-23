@@ -583,3 +583,5 @@ export const refreshSession = (...args) =>
 export const logout = (...args) => defaultAuthService.logout(...args);
 export const logoutAll = (...args) => defaultAuthService.logoutAll(...args);
 export const getMe = (...args) => defaultAuthService.getMe(...args);
+export const registerWithEmail = (...args) => defaultAuthService.registerWithEmail(...args);
+export const loginWithEmail = (...args) => defaultAuthService.loginWithEmail(...args);
