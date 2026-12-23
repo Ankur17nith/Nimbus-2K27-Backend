@@ -10,7 +10,8 @@ import { verifyAccessToken } from "../utils/jwt.js";
  * Primary authentication:
  *   `Authorization: Bearer <accessToken>` (verified HS256 JWT in all environments).
  *
- * Development / test convenience fallback (HARD-DISABLED when NODE_ENV === "production"):
+ * Development / test fallback. Needs ALLOW_DEV_AUTH_HEADERS=true and is never active
+ * when NODE_ENV === "production":
  *   `x-dev-user-id: <user-uuid>` and optional `x-dev-user-role`.
  */
 
@@ -21,6 +22,7 @@ const VALID_ROLES = new Set(["STUDENT", "ORGANIZER", "ADMIN"]);
 
 function tryDevHeaderAuth(req) {
   if (process.env.NODE_ENV === "production") return null;
+  if (process.env.ALLOW_DEV_AUTH_HEADERS !== "true") return null;
 
   const rawUserId = req.get?.("x-dev-user-id")?.trim();
   if (!rawUserId) return null;
@@ -84,11 +86,33 @@ function verifyBearerHeader(authHeader, { getConfig = getAuthConfig, nowMs } = {
   return { user: { id: verified.payload.sub, role } };
 }
 
+/** Rejects a still-valid token whose account has since been deactivated or deleted. */
+async function checkAccount(findUser, req, res, next) {
+  try {
+    const user = await findUser(req.user.id);
+    if (user && (!user.isActive || user.deletedAt !== null)) {
+      return res.status(403).json({
+        success: false,
+        code: "USER_INACTIVE",
+        message: "User account is inactive or deleted",
+      });
+    }
+    return next();
+  } catch (err) {
+    return next(err);
+  }
+}
+
+async function findAccount(id) {
+  const { prisma } = await import("../lib/prisma.js");
+  return prisma.user.findUnique({ where: { id }, select: { isActive: true, deletedAt: true } });
+}
+
 /**
  * Factory for requireAuth so unit tests can inject config/clock.
  * @param {{ getConfig?: typeof getAuthConfig, now?: () => number }} [deps]
  */
-export function createRequireAuth({ getConfig = getAuthConfig, now } = {}) {
+export function createRequireAuth({ getConfig = getAuthConfig, now, findUser } = {}) {
   return function requireAuth(req, res, next) {
     const authHeader = req.get?.("authorization");
     if (authHeader && authHeader.trim() !== "") {
@@ -104,7 +128,7 @@ export function createRequireAuth({ getConfig = getAuthConfig, now } = {}) {
         });
       }
       req.user = result.user;
-      return next();
+      return findUser ? checkAccount(findUser, req, res, next) : next();
     }
 
     const devResult = tryDevHeaderAuth(req);
@@ -132,7 +156,7 @@ export function createRequireAuth({ getConfig = getAuthConfig, now } = {}) {
  * Factory for optionalAuth (attaches req.user if present, otherwise proceeds unauthenticated).
  * @param {{ getConfig?: typeof getAuthConfig, now?: () => number }} [deps]
  */
-export function createOptionalAuth({ getConfig = getAuthConfig, now } = {}) {
+export function createOptionalAuth({ getConfig = getAuthConfig, now, findUser } = {}) {
   return function optionalAuth(req, res, next) {
     const authHeader = req.get?.("authorization");
     if (authHeader && authHeader.trim() !== "") {
@@ -148,7 +172,7 @@ export function createOptionalAuth({ getConfig = getAuthConfig, now } = {}) {
         });
       }
       req.user = result.user;
-      return next();
+      return findUser ? checkAccount(findUser, req, res, next) : next();
     }
 
     const devResult = tryDevHeaderAuth(req);
@@ -189,7 +213,7 @@ export function requireRole(...allowedRoles) {
   };
 }
 
-export const requireAuth = createRequireAuth();
-export const optionalAuth = createOptionalAuth();
+export const requireAuth = createRequireAuth({ findUser: findAccount });
+export const optionalAuth = createOptionalAuth({ findUser: findAccount });
 
 export default requireAuth;

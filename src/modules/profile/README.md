@@ -256,6 +256,7 @@ Members 7 and 8 have not built their services yet, so `profile.adapters.js` expo
    ```
 5. Manual curl smoke check (development only, requires a valid user UUID in your dev DB):
    ```bash
+   # needs ALLOW_DEV_AUTH_HEADERS=true
    curl -H "x-dev-user-id: <user-uuid>" http://localhost:3000/api/v1/profile/me
    curl -X PATCH -H "Content-Type: application/json" -H "x-dev-user-id: <user-uuid>" \
      -d '{"rollNumber":"24BCS010","department":"CSE","yearOfStudy":2}' \

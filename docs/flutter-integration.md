@@ -14,17 +14,23 @@ All responses follow a consistent JSON envelope:
 
 ---
 
-## 1. Authentication (Google Sign-In + Token Refresh)
+## 1. Authentication (Email Sign-In + Token Refresh)
 
-1. Use `google_sign_in` in Flutter to obtain `googleAuthentication.idToken`.
-2. Send it to the backend:
-   `POST /auth/google` with `{ "idToken": "<google_id_token>" }`.
+Email sign-in is the active method. Google sign-in stays in the API but answers `503` until the backend sets `GOOGLE_CLIENT_IDS`.
+
+1. **Sign up:** `POST /auth/register` with `{ "email", "password" (8-128 chars), "name" }` returns `201` and `{ "verificationRequired": true, "email" }`. There are **no tokens yet**. Show a code screen.
+   Then `POST /auth/verify-email` with `{ "email", "password", "code" }` returns a session. `400 INVALID_CODE` means wrong or expired (10 minutes, 5 guesses). `POST /auth/resend-verification` `{ "email" }` sends another (at most once a minute, 5 an hour).
+2. **Sign in:** `POST /auth/login` with `{ "email", "password" }` (add `"loginAs": "admin"` from Admin Login). `403 EMAIL_NOT_VERIFIED` means go to the code screen and resend. Only failed attempts are limited.
+   **Forgot password:** `POST /auth/forgot-password` `{ "email" }`, then `POST /auth/reset-password` `{ "email", "code", "password" }`, then sign in.
+   **Change password:** `POST /auth/change-password` (signed in) `{ "currentPassword", "newPassword" }` returns a new session; store the new tokens.
+3. Use `user.redirectTo` (`student_home` or `admin_dashboard`) to pick the first screen.
+   (Google, when enabled: `POST /auth/google` with `{ "idToken": "<google_id_token>" }`.)
 3. Store `accessToken` (in memory / secure storage) and `refreshToken` (in `flutter_secure_storage`).
 4. Attach `Authorization: Bearer <accessToken>` on authenticated requests.
 5. **Token Refresh:** When any API returns `401` with `code: "ACCESS_TOKEN_EXPIRED"`, call:
    `POST /auth/refresh` with `{ "refreshToken": "<stored_refresh_token>" }`.
    * Save **both** the new `accessToken` and the **new** `refreshToken` (tokens rotate on every refresh; replaying an old refresh token revokes all sessions).
-   * If `/auth/refresh` returns `401`, clear local tokens and navigate back to the Google Sign-In screen.
+   * If `/auth/refresh` returns `401`, clear local tokens and navigate back to the sign-in screen.
 6. **Logout:** Call `POST /auth/logout` with `{ "refreshToken": "<stored_refresh_token>" }`, then delete local tokens.
 
 ---
@@ -86,7 +92,6 @@ Send the scanned string and a persistent per-install/device ID:
 
 ## 5. Tab 2 — Leaderboards & Points
 
-* **Students Leaderboard:** `GET /leaderboards/students?limit=20&offset=0`
   * Returns `items[]` with `rank`, `id`, `name`, `pictureUrl`, `department`, `yearOfStudy`, `totalPoints`, plus `myRank` when authenticated.
 * **Clubs Leaderboard:** `GET /leaderboards/clubs?limit=20&offset=0`
   * Returns `items[]` with `rank`, `id`, `name`, `logoUrl`, `totalPoints`.

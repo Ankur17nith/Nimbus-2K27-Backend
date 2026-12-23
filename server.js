@@ -18,6 +18,8 @@ import {
     requestLogger,
     securityHeaders,
 } from "./src/middleware/security.middleware.js";
+import rejectNullCharacters from "./src/middleware/nullChar.middleware.js";
+import { assertMailConfig } from "./src/utils/mailer.js";
 import notFound from "./src/middleware/notFound.middleware.js";
 import errorHandler from "./src/middleware/error.middleware.js";
 
@@ -28,6 +30,7 @@ const PORT = process.env.PORT || 3000;
 // Fail fast at boot if QR_SIGNING_SECRET or production auth config are invalid.
 getQrConfig();
 getAuthConfig();
+assertMailConfig();
 
 app.disable("x-powered-by");
 if (process.env.TRUST_PROXY === "true" || process.env.TRUST_PROXY === "1") {
@@ -38,6 +41,7 @@ app.use(securityHeaders);
 app.use(createCorsMiddleware());
 app.use(requestLogger);
 app.use(express.json());
+app.use(rejectNullCharacters);
 
 app.use("/api/v1/health", healthRoutes);
 app.use("/api/v1/auth", authRoutes);

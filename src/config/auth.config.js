@@ -21,6 +21,9 @@ function readPositiveInt(raw, name, fallback) {
  *   JWT_REFRESH_EXPIRES_DAYS    refresh token lifetime in days (default 30)
  *   GOOGLE_CLIENT_IDS           comma-separated OAuth client IDs (Web/Android/iOS)
  *   ALLOWED_EMAIL_DOMAINS       optional comma-separated domain whitelist (e.g. nith.ac.in)
+ *   POINTS_ADMIN_EMAIL / ADMIN_EMAIL
+ *                               admin addresses that can NOT be self-registered by email
+ *                               sign-up (create them with `npm run seed:admin`)
  *
  * @param {Record<string, string | undefined>} [env]
  */
@@ -66,8 +69,13 @@ export function loadAuthConfig(env = process.env) {
     .map((v) => v.trim().toLowerCase())
     .filter(Boolean);
 
+  const reservedEmails = [env.POINTS_ADMIN_EMAIL, env.ADMIN_EMAIL]
+    .map((v) => (v ?? "").trim().toLowerCase())
+    .filter(Boolean);
+
   return Object.freeze({
     isProd,
+    reservedEmails,
     accessSecret,
     accessExpiresSeconds,
     refreshExpiresDays,
