@@ -1,4 +1,4 @@
-export const DEFAULT_QR_ROTATION_SECONDS = 20;
+export const DEFAULT_QR_ROTATION_SECONDS = 10;
 export const DEFAULT_QR_GRACE_SECONDS = 5;
 export const MIN_QR_ROTATION_SECONDS = 5;
 export const MAX_QR_ROTATION_SECONDS = 300;
