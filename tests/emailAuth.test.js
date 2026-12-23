@@ -60,10 +60,14 @@ function makeDb() {
       },
     },
     refreshToken: {
-      async create({ data }) {
-        refreshTokens.push(data);
-        return data;
-      },
+      async updateMany() {
+       return { count: 0 };
+     },
+     async create({ data }) {
+       refreshTokens.push(data);
+       return data;
+     },
+      
     },
   };
   return db;

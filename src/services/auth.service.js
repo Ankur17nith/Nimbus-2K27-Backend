@@ -214,6 +214,12 @@ export function createAuthService({
                 "USER_INACTIVE",
                 "User account is inactive or deleted"
               );
+            if (!byEmail.emailVerified) {
+              await tx.refreshToken.updateMany({
+               where: { userId: byEmail.id, revokedAt: null },
+               data: { revokedAt: currentTime },
+             });
+}
             }
             user = await tx.user.update({
               where: { id: byEmail.id },
