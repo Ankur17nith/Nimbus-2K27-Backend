@@ -40,7 +40,7 @@ erDiagram
 
 `users` is also referenced by `qr_sessions.created_by_id` / `revoked_by_id`, `event_organizers.assigned_by_id`, `points_ledger.awarded_by_id` and `event_club_rankings.updated_by_id`.
 
-The image `docs/erd/nimbus-erd.png` and its [Figma board](https://www.figma.com/board/nBYLsfROTIw7C3owGPOekd/Nimbus-2K27-ERD--db_schema_setup-?node-id=0-1) are **older than this document** and need re-exporting.
+The image `docs/erd/nimbus-erd.png` matches this schema. The Figma board is older.
 
 ## Tables
 
