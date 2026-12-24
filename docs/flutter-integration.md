@@ -102,6 +102,9 @@ Send the scanned string and a persistent per-install/device ID:
   * Remove club: `DELETE /leaderboards/clubs/:clubId`.
   * Audit history (no points): `GET /leaderboards/clubs/audit?limit=20&offset=0`.
 * **My Points History (Student):** `GET /points/me?limit=20&offset=0`.
+* **Students Leaderboard (signed in):** `GET /leaderboards/students?limit=20&offset=0`
+  * Returns `items[]` with `rank`, `userId`, `name`, `pictureUrl`, `totalPoints`, `attendancePoints`, `winnerPoints`.
+  * `me` is your own entry, or `null` if you have no points. Also returns `pagination`.
 
 ---
 

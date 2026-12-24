@@ -80,7 +80,7 @@ function formatAuditEntry(row) {
 }
 
 /**
- * Creates the Club Leaderboard service (the only leaderboard in the app).
+ * Creates the leaderboard service (students by points, clubs by admin order).
  * Club points are not stored, returned, or editable — even by admins.
  * @param {{ getDb?: () => Promise<any>, now?: () => Date }} [deps]
  */
@@ -152,6 +152,104 @@ export function createLeaderboardService({
   }
 
   return {
+    /**
+     * Students ranked by the sum of their points ledger rows.
+     * Equal totals share a rank (1, 1, 3); ties are listed by name, then id.
+     * A REVERSAL counts against the bucket of the entry it reverses.
+     */
+    async getStudentsLeaderboard({
+      limit = DEFAULT_LEADERBOARD_LIMIT,
+      offset = 0,
+      userId = null,
+    } = {}) {
+      const db = await getDb();
+      const student = { role: "STUDENT", isActive: true, deletedAt: null };
+
+      // One snapshot, so a result revision can't land between the two reads.
+      const [sums, reversals] = await db.$transaction(
+        async (tx) => [
+          await tx.pointsLedger.groupBy({
+            by: ["userId", "reason"],
+            where: { user: student },
+            _sum: { amount: true },
+          }),
+          await tx.pointsLedger.findMany({
+            where: { reason: "REVERSAL", user: student },
+            select: {
+              userId: true,
+              amount: true,
+              reversesEntry: { select: { reason: true } },
+            },
+          }),
+        ],
+        { isolationLevel: "RepeatableRead" }
+      );
+
+      const totals = new Map();
+      const add = (id, reason, amount) => {
+        const row = totals.get(id) ?? {
+          totalPoints: 0,
+          attendancePoints: 0,
+          winnerPoints: 0,
+        };
+        row.totalPoints += amount;
+        if (reason === "ATTENDANCE") row.attendancePoints += amount;
+        if (reason === "WINNER_BONUS") row.winnerPoints += amount;
+        totals.set(id, row);
+      };
+      for (const row of sums) {
+        if (row.reason !== "REVERSAL") {
+          add(row.userId, row.reason, row._sum.amount ?? 0);
+        }
+      }
+      for (const row of reversals) {
+        add(row.userId, row.reversesEntry?.reason, row.amount);
+      }
+
+      const scorers = [...totals].filter(([, t]) => t.totalPoints > 0);
+      const users = await db.user.findMany({
+        where: { id: { in: scorers.map(([id]) => id) } },
+        select: { id: true, name: true, pictureUrl: true },
+      });
+      const userById = new Map(users.map((u) => [u.id, u]));
+
+      const ranked = scorers
+        .map(([id, t]) => ({
+          userId: id,
+          name: userById.get(id)?.name ?? "",
+          pictureUrl: userById.get(id)?.pictureUrl ?? null,
+          ...t,
+        }))
+        .sort(
+          (a, b) =>
+            b.totalPoints - a.totalPoints ||
+            a.name.localeCompare(b.name, "en", { sensitivity: "base" }) ||
+            a.userId.localeCompare(b.userId)
+        );
+
+      let rank = 0;
+      const withRanks = ranked.map((entry, index) => {
+        if (index === 0 || entry.totalPoints !== ranked[index - 1].totalPoints) {
+          rank = index + 1;
+        }
+        return { rank, ...entry };
+      });
+
+      const items = withRanks.slice(offset, offset + limit);
+      return {
+        serverTime: now().toISOString(),
+        mode: "students",
+        items,
+        me: withRanks.find((e) => e.userId === userId) ?? null,
+        pagination: {
+          limit,
+          offset,
+          total: withRanks.length,
+          hasMore: offset + items.length < withRanks.length,
+        },
+      };
+    },
+
     /**
      * Public clubs leaderboard ordered strictly by admin rank order.
      * No points are exposed.
@@ -484,3 +582,6 @@ const defaultLeaderboardService = createLeaderboardService();
 
 export const getClubsLeaderboard = (...args) =>
   defaultLeaderboardService.getClubsLeaderboard(...args);
+
+export const getStudentsLeaderboard = (...args) =>
+  defaultLeaderboardService.getStudentsLeaderboard(...args);
