@@ -26,5 +26,6 @@ router.put("/clubs/tie-order", requireAuth, requireRole("ADMIN"), reorderTiedClu
 router.get("/clubs/audit", requireAuth, requireRole("ADMIN"), getAuditHistory);
 router.patch("/clubs/:clubId/move", requireAuth, requireRole("ADMIN"), moveClub);
 router.delete("/clubs/:clubId", requireAuth, requireRole("ADMIN"), removeClub);
+router.get("/students", requireAuth, getStudentsLeaderboard);
 
 export default router;
