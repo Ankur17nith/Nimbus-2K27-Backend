@@ -1,98 +1,149 @@
 # Database Guide (`nimbus_backend`)
 
-PostgreSQL schema, migrations, seeding, and local reset runbook for `nimbus_backend` (Prisma 7, config in `prisma7.config.ts`).
+PostgreSQL schema, migrations, seeding and local reset runbook (Prisma 7, config in `prisma7.config.ts`).
+
+**Synced through migration:** `20261223190000_add_user_token_version`. The source of truth is `prisma/schema.prisma` plus the SQL in `prisma/migrations/`.
+
+## Conventions
+
+- IDs are UUIDs (`email_codes` and `event_organizers` use composite keys). Timestamps are `timestamptz` (UTC).
+- Table and column names are `snake_case`; Prisma fields are `camelCase`.
+- **No database triggers.** Business rules run in the Node.js service layer.
+- Events are cancelled, never deleted. Clubs and users have `deleted_at` for soft deletion.
 
 ## Entity-Relationship Diagram
 
-![Nimbus 2K27 ERD](./erd/nimbus-erd.png)
-
-* **Source canvas:** [Nimbus 2K27 ERD (db_schema_setup)(Figma)] (https://www.figma.com/board/nBYLsfROTIw7C3owGPOekd/Nimbus-2K27-ERD--db_schema_setup-?node-id=0-1&p=f&t=UVg8fO1rwbiLHu3T-0) — export updated frames into `docs/erd/` whenever schema changes are made so the repo always reflects the latest migrations.
-* **Synced through migration:** `20261222125226_email_auth_and_event_club_rankings`
-
-## Core Data Model
-
-### Identity & Auth
-* **`users`**: Core account table. Uses email-password sign-in (`email` unique & required, `password_hash` nullable for future OAuth compatibility). `google_sub` is nullable and unique while Google OAuth is disabled.
-* **`student_profiles`**: 1:1 extension of `users` holding `roll_number` (unique), `department`, `year_of_study`, and `verification_status`.
-* **`refresh_tokens`**: Hashed refresh tokens (`token_hash` unique) with expiry, revocation timestamp, and user-agent tracking.
-
-### Clubs & Events
-* **`clubs`**: Registered clubs (`name` unique) with soft-delete support (`deleted_at`).
-* **`club_memberships`**: Many-to-many join between `clubs` and `users` (`@@unique([club_id, user_id])`), tracking `status` and `member_role` (`member` / `lead`).
-* **`events`**: Event records (`title`, `type`, `venue`, time window, attendance window, `points`, `status`). Events are **cancelled, never deleted** (no `deleted_at`).
-* **`event_organizers`**: Composite PK `[event_id, user_id]` tracking assigned organizers per event.
-
-### Attendance & QR
-* **`qr_sessions`**: Short-lived, hashed QR tokens (`token_hash` unique) scoped to an event with expiry and revocation metadata.
-* **`attendance`**: One row per student per event (`@@unique([event_id, user_id])`), linked to `qr_sessions`, with optional `device_hash` for duplicate-device checks.
-
-### Leaderboards (Separate Systems)
-* **Student Leaderboard — `points_ledger` (append-only):**
-  * Student-only (`user_id NOT NULL`; `club_id` and `points_ledger_recipient_chk` were removed).
-  * Never `UPDATE` or `DELETE` rows—corrections and reversals are new negative rows referencing `reverses_entry_id`.
-  * `idempotency_key` prevents duplicate awards on retries.
-* **Club Leaderboard — `event_club_rankings` (per-event, ranking only):**
-  * No overall club leaderboard and **no numeric points** for clubs—only `rank` per event.
-  * `@@unique([event_id, club_id])`: a club can appear at most once per event.
-  * `@@unique([event_id, rank])`: no two clubs can share the same rank in an event.
-  * Raw SQL `CHECK` constraint: `event_club_rankings_rank_positive_chk` (`"rank" >= 1`).
-  * `updated_by_id` records the admin who set or updated the standing.
-
-## Access Control for Points & Club Rankings
-
-There is no separate admin panel for updating points or club rankings. Write access is gated to a single authorized email configured via `.env`:
-
-```env
-POINTS_ADMIN_EMAIL="your-admin-email@example.com"
+```mermaid
+erDiagram
+  users ||--o| student_profiles : has
+  users ||--o{ refresh_tokens : owns
+  users ||--o{ email_codes : receives
+  users ||--o{ club_memberships : joins
+  clubs ||--o{ club_memberships : has
+  clubs |o--o{ events : hosts
+  users ||--o{ events : creates
+  events ||--o{ event_organizers : has
+  users ||--o{ event_organizers : organizes
+  events ||--o{ qr_sessions : opens
+  events ||--o{ attendance : records
+  users ||--o{ attendance : marks
+  qr_sessions ||--o{ attendance : "scanned in"
+  users ||--o{ points_ledger : earns
+  events |o--o{ points_ledger : source
+  attendance |o--o{ points_ledger : awards
+  points_ledger |o--o| points_ledger : reverses
+  clubs ||--o{ club_leaderboard_audits : history
+  users ||--o{ club_leaderboard_audits : "changed by"
+  events ||--o{ event_club_rankings : ranks
+  clubs ||--o{ event_club_rankings : ranked
 ```
 
-Seeded dev accounts use the password in `SEED_PASSWORD` (required, 12+ characters). `db:seed` refuses to run when `NODE_ENV=production`.
+`users` is also referenced by `qr_sessions.created_by_id` / `revoked_by_id`, `event_organizers.assigned_by_id`, `points_ledger.awarded_by_id` and `event_club_rankings.updated_by_id`.
 
-Create the real admin (or reset its password) with `ADMIN_EMAIL=you@example.com ADMIN_PASSWORD='12+ characters' npm run seed:admin`. `POINTS_ADMIN_EMAIL` and `ADMIN_EMAIL` are reserved: public sign-up (`/auth/register`) refuses them, so nobody can claim an admin address first.
+The image `docs/erd/nimbus-erd.png` matches this schema. The Figma board is older.
 
-## Migrations Applied
+## Tables
 
-1. `20261219074415_init_nimbus_schema` — initial schema and enums
-2. `20261221160000_attendance_points_and_device_guard` — attendance/points and device guard updates
-3. `20261222125226_email_auth_and_event_club_rankings` — added `password_hash`, made `google_sub` nullable, removed `club_id` from `points_ledger`, added `event_club_rankings` with `rank >= 1` check constraint
-4. `20261222150000_seniors_point_system`
-5. `20261222160000_club_leaderboard_admin`
-6. `20261223120000_email_codes_and_token_rotation` — `email_codes`, `refresh_tokens.rotated_at`; ends sessions of unverified accounts
+### Identity and sign-in
 
-> **Rule:** Never edit a migration that has already been applied. Always create a new migration with `npx prisma migrate dev --name <change>` (or `--create-only` when adding raw SQL `CHECK` constraints).
+| Table | Columns | Rules |
+| --- | --- | --- |
+| `users` | `id`, `google_sub`, `email`, `password_hash`, `email_verified`, `name`, `picture_url`, `role`, `is_active`, `token_version`, `last_login_at`, `created_at`, `updated_at`, `deleted_at` | `email` and `google_sub` unique. `token_version` is raised on password reset or change, which rejects older access tokens |
+| `student_profiles` | `user_id`, `roll_number`, `department`, `year_of_study`, `verification_status`, `created_at`, `updated_at` | One per user. `roll_number` unique. Year is 1 to 8 |
+| `refresh_tokens` | `id`, `user_id`, `token_hash`, `expires_at`, `revoked_at`, `rotated_at`, `user_agent`, `created_at` | Only the hash is stored. `rotated_at` marks a token replaced by rotation |
+| `email_codes` | `user_id`, `purpose`, `code_hash`, `expires_at`, `attempts`, `sent_at`, `window_started_at`, `sends_in_window` | Key is (`user_id`, `purpose`); purpose is `verify` or `reset`. Only an HMAC of the code is stored |
 
-## Local Development Runbook
+### Clubs and events
 
-Run all commands from `nimbus_backend/`:
+| Table | Columns | Rules |
+| --- | --- | --- |
+| `clubs` | `id`, `name`, `description`, `logo_url`, `tie_break_order`, `is_active`, `created_at`, `updated_at`, `deleted_at` | `name` unique, including removed clubs (re-adding one reactivates it). `tie_break_order` is the leaderboard position, starting at 0 |
+| `club_memberships` | `id`, `club_id`, `user_id`, `status`, `member_role`, `joined_at`, `left_at`, `created_at`, `updated_at` | One per club and user. `left_at` cannot be before `joined_at` |
+| `events` | `id`, `title`, `type`, `description`, `venue`, `start_time`, `end_time`, `attendance_opens_at`, `attendance_closes_at`, `point_tier`, `status`, `club_id`, `created_by_id`, `published_at`, `cancelled_at`, `created_at`, `updated_at` | End is after start. Attendance cannot close before it opens |
+| `event_organizers` | `event_id`, `user_id`, `assigned_by_id`, `created_at` | Key is (`event_id`, `user_id`) |
+
+### Attendance and points
+
+| Table | Columns | Rules |
+| --- | --- | --- |
+| `qr_sessions` | `id`, `event_id`, `token_hash`, `created_by_id`, `created_at`, `expires_at`, `revoked_at`, `revoked_by_id` | `token_hash` unique. Expiry is after creation |
+| `attendance` | `id`, `event_id`, `user_id`, `qr_session_id`, `device_hash`, `marked_at` | One per event and user. One per event and device when `device_hash` is present |
+| `points_ledger` | `id`, `user_id`, `amount`, `reason`, `note`, `event_id`, `attendance_id`, `awarded_by_id`, `reverses_entry_id`, `idempotency_key`, `created_at` | Append-only by convention. Amount is not zero. An entry can be reversed once and cannot reverse itself. One `attendance` award per attendance record. `idempotency_key` unique |
+
+### Leaderboard
+
+| Table | Columns | Rules |
+| --- | --- | --- |
+| `club_leaderboard_audits` | `id`, `club_id`, `admin_id`, `action`, `previous_points`, `new_points`, `previous_order`, `new_order`, `note`, `created_at` | History of admin changes. The points columns and `edit_points` action are legacy |
+| `event_club_rankings` | `id`, `event_id`, `club_id`, `rank`, `updated_by_id`, `created_at`, `updated_at` | **Not used by the API** (only the dev seed writes it). Club and rank are each unique per event; rank is at least 1 |
+
+## Enums
+
+| Enum | Values |
+| --- | --- |
+| `user_role` | `student`, `organizer`, `admin` |
+| `event_status` | `draft`, `published`, `cancelled` |
+| `event_point_tier` | `small`, `standard`, `flagship` |
+| `membership_status` | `pending`, `active`, `inactive` |
+| `club_member_role` | `member`, `lead` |
+| `verification_status` | `unverified`, `pending`, `verified` |
+| `points_reason` | `attendance`, `winner_bonus`, `correction`, `reversal` |
+| `club_leaderboard_action` | `add_club`, `remove_club`, `edit_points`, `reorder_tied` |
+
+## Points and leaderboards
+
+- Attendance awards 15 points. Winner bonuses depend on `point_tier` (pool / solo cap): small 60 / 45, standard 120 / 90, flagship 180 / 135.
+- A student's total is the sum of their `points_ledger` rows. Corrections are new rows, never edits.
+- There is one overall **club** leaderboard, ordered by admins through `clubs.tie_break_order`. Clubs have no points.
+- There is no student leaderboard yet.
+
+## Access control
+
+Admin actions are checked against `users.role`, not against an email address. Public sign-up always creates a `student` and refuses `ADMIN_EMAIL` and `POINTS_ADMIN_EMAIL`, so set them before opening sign-up.
+
+Create the real admin (or reset its password) with:
 
 ```bash
-# Check migration status against local PostgreSQL (nimbus_dev)
-npx prisma migrate status
-
-# Validate schema syntax and regenerate Prisma Client (src/generated/prisma)
-npx prisma validate
-npx prisma generate
-
-# Seed the database (idempotent — safe to run repeatedly)
-npm run db:seed
-# or via Prisma CLI (configured in prisma7.config.ts):
-npx prisma db seed
-
-# Full reset: wipe nimbus_dev, re-apply all migrations, and seed
-npm run db:reset
+ADMIN_EMAIL=you@example.com ADMIN_PASSWORD='12+ characters' npm run seed:admin
 ```
 
-### Seeded Dev Fixtures (`prisma/seed.js`)
+## Migrations
+
+1. `20261219074415_init_nimbus_schema`: initial tables, enums, constraints
+2. `20261221160000_attendance_points_and_device_guard`: event points (later replaced) and one-device-per-event guard
+3. `20261222125226_email_auth_and_event_club_rankings`: `password_hash`, optional `google_sub`, student-only ledger, `event_club_rankings`
+4. `20261222150000_seniors_point_system`: `point_tier` replaces `events.points`; `manual_award` renamed to `winner_bonus`
+5. `20261222160000_club_leaderboard_admin`: `clubs.tie_break_order`, `club_leaderboard_audits`
+6. `20261223120000_email_codes_and_token_rotation`: `email_codes`, `refresh_tokens.rotated_at`; ends sessions of unverified accounts
+7. `20261223190000_add_user_token_version`: `users.token_version`
+
+> Never edit an applied migration. Create a new one with `npx prisma migrate dev --name <change>` (add `--create-only` when you need raw SQL constraints).
+
+## Local development
+
+Set `DATABASE_URL` and `SEED_PASSWORD` (12+ characters) in `.env`, then run from the repo root:
+
+```bash
+npx prisma migrate deploy   # apply migrations
+npx prisma generate         # build the client in src/generated/prisma
+npm run db:seed             # safe to run repeatedly; refuses when NODE_ENV=production
+npx prisma migrate status   # check what is applied
+npm run db:reset            # WIPES the database, re-applies migrations and seeds
+```
+
+`node prisma/seed.events.js` adds sample draft, cancelled, completed, live and upcoming events.
+
+### Seeded accounts (`prisma/seed.js`)
+
 | Role | Email | Notes |
 | --- | --- | --- |
-| `ADMIN` | `$POINTS_ADMIN_EMAIL` (fallback: `admin@nimbus.local`) | Authorized for points & club ranking updates |
-| `ORGANIZER` | `organizer@nimbus.local` | Lead of Robotics Club; organizer of seeded event |
-| `STUDENT` | `student1@nimbus.local` | Verified profile (`24BCE001`, CSE), 50 pts |
-| `STUDENT` | `student2@nimbus.local` | Pending profile (`24BEC014`, ECE), 25 pts |
+| `ADMIN` | `$POINTS_ADMIN_EMAIL` (default `admin@nimbus.local`) | Dev admin |
+| `ORGANIZER` | `organizer@nimbus.local` | Lead of Robotics Club; organizes the seeded event |
+| `STUDENT` | `student1@nimbus.local` | Verified profile (`24BCE001`, CSE), 60 points |
+| `STUDENT` | `student2@nimbus.local` | Pending profile (`24BEC014`, ECE), 40 points |
 
-Also seeds 3 clubs (`Robotics Club`, `AI & ML Club`, `Design Collective`), 1 published event (`Nimbus Flagship Hackathon`), student `points_ledger` entries, and per-event `event_club_rankings` (ranks 1–3).
+It also adds 3 clubs, the published event `Nimbus Flagship Hackathon` and 3 `event_club_rankings` rows.
 
 ## Troubleshooting
 
-* **Drift / modified migration error:** If a migration file was edited after being applied locally, run `npm run db:reset` on `nimbus_dev` to rebuild cleanly.
-* **`libssl/openssl` warning on Fedora:** Prisma may log a warning defaulting to `openssl-1.1.x`. Migrations, client generation, and seeding still succeed normally.
+- **Drift or "modified migration" error:** run `npm run db:reset` on your local development database only.

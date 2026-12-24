@@ -140,7 +140,7 @@ paths:
   /auth/verify-email:
     post:
       tags: [Auth]
-      summary: Confirm the code and sign in (INVALID_CODE on failure)
+      summary: Confirm the code, save this password and name, and sign in (INVALID_CODE on failure)
       requestBody:
         required: true
         content:
@@ -154,6 +154,8 @@ paths:
                 password:
                   type: string
                 code:
+                  type: string
+                name:
                   type: string
       responses:
         "200":

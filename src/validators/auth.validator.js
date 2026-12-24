@@ -100,13 +100,7 @@ export function validateRegisterBody(body) {
 
   const password = readNewPassword(body.password);
 
-  const name = typeof body.name === "string" ? body.name.trim() : "";
-  if (name === "" || name.length > MAX_NAME_LENGTH || CONTROL_CHARS.test(name)) {
-    throw new HttpError(
-      400,
-      `Invalid request: 'name' is required (at most ${MAX_NAME_LENGTH} characters)`
-    );
-  }
+  const name = readName(body.name);
 
   return { email, password, name };
 }
@@ -127,6 +121,17 @@ export function validateEmailLoginBody(body) {
     throw new HttpError(400, "Invalid request: 'password' is required");
   }
   return { email, password, loginAs: readLoginAs(body) };
+}
+
+function readName(raw) {
+  const name = typeof raw === "string" ? raw.trim() : "";
+  if (name === "" || name.length > MAX_NAME_LENGTH || CONTROL_CHARS.test(name)) {
+    throw new HttpError(
+      400,
+      `Invalid request: 'name' is required (at most ${MAX_NAME_LENGTH} characters)`
+    );
+  }
+  return name;
 }
 
 function readNewPassword(password, field = "password") {
@@ -159,8 +164,12 @@ export function validateEmailOnlyBody(body) {
 }
 
 export function validateVerifyEmailBody(body) {
-  const { email, password } = validateEmailLoginBody(body);
-  return { email, password, code: readCode(body) };
+  const email = readEmail(body);
+  const password = readNewPassword(body.password);
+  const input = { email, password, code: readCode(body) };
+  // Optional: lets the person verifying replace a name typed by someone else.
+  if (body.name !== undefined && body.name !== null) input.name = readName(body.name);
+  return input;
 }
 
 export function validateResetPasswordBody(body) {

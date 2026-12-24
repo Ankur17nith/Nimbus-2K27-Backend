@@ -228,14 +228,13 @@ describe("auth.service: email register + login", () => {
     assert.equal(verified.payload.sub, db._users[0].id);
   });
 
-  it("limits guesses per code and refuses a code paired with the wrong password", async () => {
+  it("limits guesses per code", async () => {
     const sent = [];
     const service = makeService(makeDb(), CONFIG, sent);
     const input = { email: "a@b.co", password: "longenough1", name: "A" };
     await service.registerWithEmail(input);
     const code = sent[0].code;
     const wrongCode = code === "000000" ? "111111" : "000000";
-    await assert.rejects(service.verifyEmail({ ...input, password: "someoneelse1", code }), is(400, "INVALID_CODE"));
     for (let i = 0; i < 5; i++) {
       await assert.rejects(service.verifyEmail({ ...input, code: wrongCode }), is(400, "INVALID_CODE"));
     }
@@ -422,19 +421,31 @@ describe("auth.service: email register + login", () => {
     assert.equal(res.passwordReset, true);
   });
 
-  it("Bug 4: second register does not overwrite active unverified sign-up", async () => {
-    const db = makeDb();
+  it("sign-up squatting: the person holding the code sets the password and name", async () => {
     const sent = [];
-    const service = makeService(db, CONFIG, sent);
-    await service.registerWithEmail({ email: "a@b.co", password: "firstpassword1", name: "First" });
-    await service.registerWithEmail({ email: "a@b.co", password: "attackerpass1", name: "Attacker" });
+    const service = makeService(makeDb(), CONFIG, sent);
+    const email = "a@b.co";
+    await service.registerWithEmail({ email, password: "strangerpass1", name: "Stranger" });
+    await service.registerWithEmail({ email, password: "ownerpassword1", name: "Owner" });
 
-    const out = await service.verifyEmail({
-      email: "a@b.co",
-      password: "firstpassword1",
-      code: sent[0].code,
-    });
-    assert.equal(out.user.name, "First");
+    // The second register is inside the cooldown, so the code already in the inbox is used.
+    assert.equal(sent.length, 1);
+    const out = await service.verifyEmail({ email, password: "ownerpassword1", code: sent[0].code });
+    assert.equal(out.user.name, "Owner");
+    await service.loginWithEmail({ email, password: "ownerpassword1" });
+    await assert.rejects(service.loginWithEmail({ email, password: "strangerpass1" }), is(401));
+  });
+
+  it("sign-up squatting: a later register by a stranger does not survive verification", async () => {
+    const sent = [];
+    const service = makeService(makeDb(), CONFIG, sent);
+    const email = "a@b.co";
+    await service.registerWithEmail({ email, password: "ownerpassword1", name: "Owner" });
+    await service.registerWithEmail({ email, password: "strangerpass1", name: "Stranger" });
+
+    const out = await service.verifyEmail({ email, password: "ownerpassword1", name: "Owner", code: sent[0].code });
+    assert.equal(out.user.name, "Owner");
+    await assert.rejects(service.loginWithEmail({ email, password: "strangerpass1" }), is(401));
   });
 
   it("Bug 5: loginWithGoogle maps P2002 email conflict to 409 ACCOUNT_CONFLICT", async () => {

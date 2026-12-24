@@ -528,15 +528,6 @@ export function createAuthService({
           existing.deletedAt === null &&
           String(existing.role).toUpperCase() === "STUDENT";
         if (!reusable) throw taken();
-        // Keep the pending password tied to an active verification code so a second
-        // register cannot overwrite and break the first user's verification.
-        const activeCode = await db.emailCode.findUnique({
-          where: { userId_purpose: { userId: existing.id, purpose: "verify" } },
-          select: { expiresAt: true },
-        });
-        if (activeCode && activeCode.expiresAt > currentTime) {
-          return { verificationRequired: true, email: existing.email };
-        }
         user = await db.user.update({
           where: { id: existing.id },
           data: { passwordHash, name },
@@ -559,21 +550,17 @@ export function createAuthService({
     },
 
     /**
-     * Confirms the emailed code and signs the user in. The password is required too, so a
-     * code cannot activate a password that somebody else put on a pending sign-up.
+     * Confirms the emailed code and signs the user in. Only the code proves who owns the
+     * address, so the password (and name) sent with it replace whatever a pending sign-up
+     * stored. A stranger who registered the address first leaves nothing behind.
      */
-    async verifyEmail({ email, password, code, userAgent = null, clientIp = null }) {
+    async verifyEmail({ email, password, code, name = null, userAgent = null, clientIp = null }) {
       const config = getConfig();
+      const passwordHash = await hashPassword(password);
       const currentTime = now();
       const db = await getDb();
-      const found = await db.user.findUnique({
-        where: { email },
-        select: { ...USER_AUTH_SELECT, passwordHash: true },
-      });
-      const valid = found
-        ? await verifyPassword(password, found.passwordHash)
-        : await burnPasswordCheck(password);
-      if (!found || !valid || found.emailVerified || !found.isActive || found.deletedAt !== null) {
+      const found = await db.user.findUnique({ where: { email }, select: USER_AUTH_SELECT });
+      if (!found || found.emailVerified || !found.isActive || found.deletedAt !== null) {
         throw invalidCode();
       }
       await consumeCode(db, found.id, "verify", code, currentTime, clientIp);
@@ -581,7 +568,12 @@ export function createAuthService({
       const result = await db.$transaction(async (tx) => {
         const user = await tx.user.update({
           where: { id: found.id },
-          data: { emailVerified: true, lastLoginAt: currentTime },
+          data: {
+            emailVerified: true,
+            passwordHash,
+            ...(name ? { name } : {}),
+            lastLoginAt: currentTime,
+          },
           select: USER_AUTH_SELECT,
         });
         return startSession(tx, user, config, currentTime, userAgent);
