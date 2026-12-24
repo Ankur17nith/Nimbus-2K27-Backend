@@ -80,7 +80,7 @@ function formatAuditEntry(row) {
 }
 
 /**
- * Creates the Club Leaderboard service (the only leaderboard in the app).
+ * Creates the leaderboard service (students by points, clubs by admin order).
  * Club points are not stored, returned, or editable — even by admins.
  * @param {{ getDb?: () => Promise<any>, now?: () => Date }} [deps]
  */
@@ -152,7 +152,7 @@ export function createLeaderboardService({
   }
 
   return {
-        /**
+    /**
      * Students ranked by the sum of their points ledger rows.
      * Equal totals share a rank (1, 1, 3); ties are listed by name, then id.
      * A REVERSAL counts against the bucket of the entry it reverses.
@@ -249,6 +249,7 @@ export function createLeaderboardService({
         },
       };
     },
+
     /**
      * Public clubs leaderboard ordered strictly by admin rank order.
      * No points are exposed.

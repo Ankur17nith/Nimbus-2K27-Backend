@@ -15,7 +15,7 @@ export function createLeaderboardController(
   leaderboardService = defaultLeaderboardService.createLeaderboardService()
 ) {
   return {
-        async getStudents(req, res, next) {
+    async getStudents(req, res, next) {
       try {
         const { limit, offset } = validateLeaderboardQuery(req.query);
         const data = await leaderboardService.getStudentsLeaderboard({
@@ -28,6 +28,7 @@ export function createLeaderboardController(
         next(err);
       }
     },
+
     async getClubs(req, res, next) {
       try {
         const { limit, offset } = validateLeaderboardQuery(req.query);

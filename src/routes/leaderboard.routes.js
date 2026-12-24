@@ -17,7 +17,7 @@ import {
 
 const router = express.Router();
 
-// Club Leaderboard is the only leaderboard in the app.
+// Students are ranked by points (GET /students); clubs are ranked by admins.
 // Club points are hidden and disabled even for admins; admins rank clubs manually
 // by moving them up/down or setting their order.
 router.get("/clubs", optionalAuth, getClubsLeaderboard);
