@@ -718,7 +718,7 @@ describe("leaderboard.service & controller (Club Leaderboard only, no points)", 
       "utf8"
     );
     // Students leaderboard and club points routes are removed
-    assert.doesNotMatch(routesSrc, /\/students/);
+    assert.match(routesSrc, /router\.get\(\s*"\/students",\s*requireAuth,\s*getStudentsLeaderboard/);
     assert.doesNotMatch(routesSrc, /\/points/);
 
     // Every write/audit route uses requireAuth and requireRole("ADMIN")

@@ -8,6 +8,7 @@ import {
   addClub,
   getAuditHistory,
   getClubsLeaderboard,
+  getStudentsLeaderboard,
   moveClub,
   removeClub,
   reorderClubs,
