@@ -8,6 +8,7 @@ import {
   addClub,
   getAuditHistory,
   getClubsLeaderboard,
+  getStudentsLeaderboard,
   moveClub,
   removeClub,
   reorderClubs,
@@ -16,7 +17,7 @@ import {
 
 const router = express.Router();
 
-// Club Leaderboard is the only leaderboard in the app.
+// Students are ranked by points (GET /students); clubs are ranked by admins.
 // Club points are hidden and disabled even for admins; admins rank clubs manually
 // by moving them up/down or setting their order.
 router.get("/clubs", optionalAuth, getClubsLeaderboard);
@@ -26,5 +27,6 @@ router.put("/clubs/tie-order", requireAuth, requireRole("ADMIN"), reorderTiedClu
 router.get("/clubs/audit", requireAuth, requireRole("ADMIN"), getAuditHistory);
 router.patch("/clubs/:clubId/move", requireAuth, requireRole("ADMIN"), moveClub);
 router.delete("/clubs/:clubId", requireAuth, requireRole("ADMIN"), removeClub);
+router.get("/students", requireAuth, getStudentsLeaderboard);
 
 export default router;

@@ -518,7 +518,7 @@ describe("rateLimit.middleware", () => {
   });
 });
 
-describe("leaderboard.service & controller (Club Leaderboard only, no points)", () => {
+describe("leaderboard.service & controller (clubs have no points)", () => {
   it("assigns sequential ranks strictly by admin tieBreakOrder (no points)", () => {
     const ranked = rankEntries([
       { id: "b", name: "Beta", tieBreakOrder: 1 },
@@ -709,7 +709,7 @@ describe("leaderboard.service & controller (Club Leaderboard only, no points)", 
     assert.ok(boardAfterReadd.items.some((c) => c.id === CLUB_1 && c.rank === 3));
   });
 
-  it("enforces 401/403 on leaderboard write endpoints, removes points and students routes", async () => {
+  it("enforces 401/403 on leaderboard write endpoints, protects the students route", async () => {
     const { readFile } = await import("node:fs/promises");
     const { requireAuth, requireRole } = await import("../src/middleware/auth.middleware.js");
 
@@ -717,8 +717,8 @@ describe("leaderboard.service & controller (Club Leaderboard only, no points)", 
       new URL("../src/routes/leaderboard.routes.js", import.meta.url),
       "utf8"
     );
-    // Students leaderboard and club points routes are removed
-    assert.doesNotMatch(routesSrc, /\/students/);
+    // Students route needs sign-in; club points routes stay removed
+    assert.match(routesSrc, /router\.get\(\s*"\/students",\s*requireAuth,\s*getStudentsLeaderboard/);
     assert.doesNotMatch(routesSrc, /\/points/);
 
     // Every write/audit route uses requireAuth and requireRole("ADMIN")
