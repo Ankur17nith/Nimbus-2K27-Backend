@@ -780,6 +780,101 @@ paths:
         "200":
           description: Paginated attendees and points summary
 
+  /events/{eventId}/attendance/export:
+    get:
+      tags: [QR & Attendance]
+      summary: Export all event attendees with attendance points and optional feedback as CSV
+      security:
+        - BearerAuth: []
+      parameters:
+        - in: path
+          name: eventId
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: CSV download (text/csv)
+          content:
+            text/csv:
+              schema:
+                type: string
+        "403":
+          description: Only the event's organizers and admins may export
+        "404":
+          description: Event not found
+
+  /events/{eventId}/feedback:
+    post:
+      tags: [Feedback]
+      summary: Submit feedback for an ended published event the student attended
+      security:
+        - BearerAuth: []
+      parameters:
+        - in: path
+          name: eventId
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [rating]
+              properties:
+                rating:
+                  type: integer
+                  minimum: 1
+                  maximum: 10
+                options:
+                  type: array
+                  items:
+                    type: string
+                    enum:
+                      - CONTENT
+                      - PACING
+                      - ORGANISATION
+                      - NEEDS_CLEARER_EXPLANATION
+                      - MORE_INTERACTION
+                      - VENUE
+                      - WELL_ORGANISED
+                      - ENGAGING
+                      - USEFUL
+                      - GREAT_VENUE
+                      - OTHERS
+                comment:
+                  type: string
+                  maxLength: 500
+      responses:
+        "201":
+          description: Feedback recorded
+        "400":
+          description: INVALID_FEEDBACK
+        "403":
+          description: NOT_ATTENDED
+        "404":
+          description: EVENT_NOT_FOUND
+        "409":
+          description: EVENT_NOT_ENDED, EVENT_CANCELLED, or FEEDBACK_ALREADY_SUBMITTED
+        "429":
+          description: RATE_LIMITED
+
+  /feedback/pending:
+    get:
+      tags: [Feedback]
+      summary: List ended published events the student attended without feedback yet
+      security:
+        - BearerAuth: []
+      responses:
+        "200":
+          description: Pending feedback events ordered newest ended first
+        "429":
+          description: RATE_LIMITED
+
   /attendance/scan:
     post:
       tags: [QR & Attendance]

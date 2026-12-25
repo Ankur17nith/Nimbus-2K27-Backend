@@ -204,7 +204,21 @@ export function createAdminEventsService({
       }
 
       const currentTime = now();
-      if (existing.status === "PUBLISHED" && "endTime" in updates && effectiveEnd <= currentTime) {
+      const END_EVENT_GRACE_MS = 5 * 60_000;
+      // Allow the admin "END EVENT" button to set endTime ~= now on an ongoing published event,
+      // while still blocking moving unstarted/future events or arbitrarily rewriting past dates.
+      const isEndingOngoingEvent =
+        existing.startTime <= currentTime &&
+        effectiveStart <= currentTime &&
+        existing.endTime > currentTime &&
+        effectiveEnd.getTime() >= currentTime.getTime() - END_EVENT_GRACE_MS;
+
+      if (
+        existing.status === "PUBLISHED" &&
+        "endTime" in updates &&
+        effectiveEnd <= currentTime &&
+        !isEndingOngoingEvent
+      ) {
         throw new HttpError(409, "Cannot move a published event into the past");
       }
 

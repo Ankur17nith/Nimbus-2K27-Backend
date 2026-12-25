@@ -10,6 +10,7 @@ import {
   windowFor,
 } from "../utils/qrToken.js";
 import { renderQrSvgDataUri } from "../utils/qrSvg.js";
+import { buildAttendanceFeedbackCsv } from "../utils/csv.js";
 
 /**
  * Lazily resolves the shared Prisma client so unit tests can inject a mock
@@ -503,6 +504,88 @@ export function createQrService({
         },
       };
     },
+
+    /**
+     * Exports every attendee of an event joined with their feedback (if any) as CSV.
+     * Allowed for the event's creator, assigned organizers, and admins.
+     * @param {string} eventId
+     * @param {{ id: string, role?: string }} actor
+     */
+    async exportEventAttendanceCsv(eventId, actor) {
+      requireActor(actor);
+      const db = await getDb();
+
+      await loadEventForActor(db, eventId, actor, { title: true });
+
+      const [attendanceRows, feedbackRows] = await Promise.all([
+        db.attendance.findMany({
+          where: { eventId },
+          orderBy: [{ markedAt: "asc" }, { id: "asc" }],
+          select: {
+            id: true,
+            userId: true,
+            markedAt: true,
+            user: {
+              select: {
+                name: true,
+                email: true,
+                studentProfile: {
+                  select: {
+                    rollNumber: true,
+                    department: true,
+                    yearOfStudy: true,
+                  },
+                },
+              },
+            },
+            points: {
+              where: { reason: "ATTENDANCE" },
+              select: {
+                amount: true,
+                reversedBy: { select: { amount: true } },
+              },
+            },
+          },
+        }),
+        db.eventFeedback.findMany({
+          where: { eventId },
+          select: {
+            userId: true,
+            rating: true,
+            options: true,
+            comment: true,
+          },
+        }),
+      ]);
+
+      const feedbackByUser = new Map(feedbackRows.map((fb) => [fb.userId, fb]));
+      const rows = attendanceRows.map((row) => {
+        const points = Array.isArray(row.points)
+          ? row.points.reduce(
+              (sum, entry) => sum + (entry.amount ?? 0) + (entry.reversedBy?.amount ?? 0),
+              0
+            )
+          : 0;
+        const fb = feedbackByUser.get(row.userId);
+        return {
+          name: row.user.name,
+          email: row.user.email,
+          rollNumber: row.user.studentProfile?.rollNumber ?? null,
+          department: row.user.studentProfile?.department ?? null,
+          yearOfStudy: row.user.studentProfile?.yearOfStudy ?? null,
+          markedAt: row.markedAt,
+          points,
+          rating: fb?.rating ?? null,
+          feedbackOptions: fb?.options ?? null,
+          comment: fb?.comment ?? null,
+        };
+      });
+
+      return {
+        filename: `attendance-${eventId}.csv`,
+        csv: buildAttendanceFeedbackCsv(rows),
+      };
+    },
   };
 }
 
@@ -519,3 +602,5 @@ export const getEventAttendanceCount = (...args) =>
   defaultQrService.getEventAttendanceCount(...args);
 export const getEventAttendees = (...args) =>
   defaultQrService.getEventAttendees(...args);
+export const exportEventAttendanceCsv = (...args) =>
+  defaultQrService.exportEventAttendanceCsv(...args);

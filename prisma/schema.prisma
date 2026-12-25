@@ -127,6 +127,7 @@ model User {
   pointsAwarded         PointsLedger[]         @relation("LedgerAwarder")
   clubLeaderboardAudits ClubLeaderboardAudit[] @relation("LeaderboardAuditAdmin")
   clubRankingsUpdated   EventClubRanking[]     @relation("RankingUpdater")
+  feedback              EventFeedback[]
 
   @@map("users")
 }
@@ -253,6 +254,7 @@ model Event {
   attendances  Attendance[]
   pointsLedger PointsLedger[]
   clubRankings EventClubRanking[]
+  feedback     EventFeedback[]
 
   @@index([status, startTime, id]) // issue 3: (status, start_time) + id for stable cursor paging
   @@index([createdById])
@@ -384,4 +386,23 @@ model ClubLeaderboardAudit {
   @@index([clubId, createdAt(sort: Desc)])
   @@index([adminId, createdAt(sort: Desc)])
   @@map("club_leaderboard_audits")
+}
+
+// ---------------------------------------------------------------- feedback
+
+model EventFeedback {
+  id        String   @id @default(uuid()) @db.Uuid
+  eventId   String   @map("event_id") @db.Uuid
+  userId    String   @map("user_id") @db.Uuid
+  rating    Int
+  options   String[]
+  comment   String?
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  event Event @relation(fields: [eventId], references: [id], onDelete: Restrict)
+  user  User  @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@unique([eventId, userId])
+  @@index([userId])
+  @@map("event_feedback")
 }

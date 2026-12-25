@@ -120,3 +120,12 @@ The device ID is **required** (4-128 characters). Without it the scan returns `4
 ## Profile: verified roll numbers
 
 When `studentProfile.verificationStatus` is `VERIFIED`, show the roll number as read-only. `PATCH /profile/me` with a different roll number returns `409` and saves nothing, including other fields in the same request.
+
+---
+
+## 7. Event Feedback & CSV Export
+
+* **Pending feedback:** `GET /feedback/pending` (signed in) returns `{ "items": [{ "eventId", "title", "endTime" }] }` for ended published events the student attended with no feedback yet (newest ended first).
+* **Submit feedback:** `POST /events/:eventId/feedback` with `{ "rating": 1..10, "options"?: [...], "comment"?: "<=500 chars" }` returns `201` with `{ "id", "eventId", "submittedAt" }`. Errors always include `code` (`INVALID_FEEDBACK`, `NOT_ATTENDED`, `EVENT_NOT_FOUND`, `EVENT_NOT_ENDED`, `EVENT_CANCELLED`, `FEEDBACK_ALREADY_SUBMITTED`, `RATE_LIMITED`).
+* **Export CSV (organizer / admin):** `GET /events/:eventId/attendance/export` returns `text/csv` with columns `name,email,roll_number,department,year_of_study,marked_at,points,rating,feedback_options,comment` (`marked_at` in IST, `feedback_options` joined with `;`, formulas escaped with `'`).
+* **END EVENT:** Updating `endTime` to the current time on an ongoing published event via `PATCH /events/:id` is allowed (5-minute tolerance for clock/network latency) and revokes live QR sessions.

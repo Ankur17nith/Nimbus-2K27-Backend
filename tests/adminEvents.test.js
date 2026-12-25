@@ -528,7 +528,7 @@ describe("adminEvents.service", () => {
     });
 
     it("refuses moving a published event into the past", async () => {
-      const { service, event } = await setup();
+      const { db, service, event } = await setup();
       await service.publishEvent(event.id, org);
       await assert.rejects(
         service.updateEvent(
@@ -544,6 +544,15 @@ describe("adminEvents.service", () => {
       // Non-time edits remain allowed on published events
       const renamed = await service.updateEvent(event.id, { title: "Still valid" }, org);
       assert.equal(renamed.event.title, "Still valid");
+
+      // Admin END EVENT flow: setting endTime to ~now on an ongoing published event is allowed
+      const midEvent = createAdminEventsService({
+        getDb: async () => db,
+        now: () => new Date(T0 + 30 * 60_000),
+      });
+      const endNow = new Date(T0 + 30 * 60_000 - 5000);
+      const ended = await midEvent.updateEvent(event.id, { endTime: endNow }, org);
+      assert.equal(ended.event.endTime, endNow.toISOString());
     });
   });
 
