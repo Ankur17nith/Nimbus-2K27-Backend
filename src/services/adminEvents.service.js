@@ -24,6 +24,8 @@ function formatAdminEvent(event) {
     pointTier: String(event.pointTier ?? "STANDARD").toLowerCase(),
     status: event.status.toLowerCase(),
     clubId: event.clubId ?? null,
+    club: event.club ? { id: event.club.id, name: event.club.name } : null,
+    attendanceCount: event._count?.attendances ?? 0,
     createdById: event.createdById,
     publishedAt: event.publishedAt ? event.publishedAt.toISOString() : null,
     cancelledAt: event.cancelledAt ? event.cancelledAt.toISOString() : null,
@@ -50,6 +52,8 @@ const ADMIN_EVENT_SELECT = {
   cancelledAt: true,
   createdAt: true,
   updatedAt: true,
+  club: { select: { id: true, name: true } },
+  _count: { select: { attendances: true } },
 };
 
 /**

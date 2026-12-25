@@ -342,8 +342,13 @@ describe("adminEvents.service", () => {
       (e) => e instanceof HttpError && e.statusCode === 409
     );
 
+    const row = [...db._store.events.values()][0];
+    row.club = { id: "club-1", name: "Robotics Club", isActive: true };
+    row._count = { attendances: 62 };
     const listed = await service.listManageableEvents(org);
     assert.equal(listed.items.length, 1);
+    assert.equal(listed.items[0].attendanceCount, 62);
+    assert.deepEqual(listed.items[0].club, { id: "club-1", name: "Robotics Club" });
   });
 
   it("adminEvents.controller handles create and status codes", async () => {
