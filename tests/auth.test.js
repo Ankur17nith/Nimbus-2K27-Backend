@@ -143,6 +143,34 @@ function makeAuthDb() {
   return db;
 }
 
+describe("Google sign-in with a student address", () => {
+  it("saves the roll number from the email", async () => {
+    const db = makeAuthDb();
+    const profiles = [];
+    db.studentProfile = {
+      findUnique: async () => null,
+      createMany: async ({ data }) => profiles.push(...data),
+    };
+    const service = createAuthService({
+      getDb: async () => db,
+      getConfig: () => loadAuthConfig({ NODE_ENV: "test", GOOGLE_CLIENT_IDS: "id1" }),
+      verifyGoogleToken: async () => ({
+        ok: true,
+        claims: {
+          googleSub: "g-roll",
+          email: "21bce001@nith.ac.in",
+          emailVerified: true,
+          name: "Asha",
+          pictureUrl: null,
+        },
+      }),
+    });
+    await service.loginWithGoogle({ idToken: "t" });
+    assert.equal(profiles[0].rollNumber, "21BCE001");
+    assert.equal(profiles[0].userId, db._store.users[0].id);
+  });
+});
+
 describe("auth.config", () => {
   it("uses dev fallback when JWT_ACCESS_SECRET is unset outside production", () => {
     const cfg = loadAuthConfig({ NODE_ENV: "development" });

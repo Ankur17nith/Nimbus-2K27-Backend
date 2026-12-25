@@ -1,3 +1,4 @@
+import { saveRollNumber } from "./rollNumber.service.js";
 import { createHmac, randomInt } from "node:crypto";
 import { getAuthConfig } from "../config/auth.config.js";
 import { HttpError } from "../utils/httpError.js";
@@ -317,6 +318,7 @@ export function createAuthService({
   }
 
   async function startSession(tx, user, config, currentTime, userAgent) {
+    await saveRollNumber(tx, user);
     const { access, refresh, refreshExpiresAt } = issueSessionTokens(
       user,
       config,
@@ -497,6 +499,7 @@ export function createAuthService({
         }
 
         requireAdminIfAsked(user, loginAs);
+        await saveRollNumber(tx, user);
 
         const { access, refresh, refreshExpiresAt } = issueSessionTokens(
           user,
