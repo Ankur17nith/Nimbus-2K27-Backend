@@ -125,6 +125,8 @@ The device ID is **required** (4-128 characters). Without it the scan returns `4
 
 A student who signs in with a college address such as `21bce001@nith.ac.in` gets the roll number `21BCE001` from it, already `VERIFIED`. Other addresses leave it empty.
 
+`department` and `yearOfStudy` come from the roll number when nobody has entered them. In `25BCS024`, `25` is the year of enrollment, `B` is bachelor's (`D` is dual degree) and `CS` is the branch. The year moves up every July and is `null` once the programme is over.
+
 When `studentProfile.verificationStatus` is `VERIFIED`, show the roll number as read-only. `PATCH /profile/me` with a different roll number returns `409` and saves nothing, including other fields in the same request.
 
 ---
@@ -135,5 +137,6 @@ When `studentProfile.verificationStatus` is `VERIFIED`, show the roll number as 
 * **Submit feedback:** `POST /events/:eventId/feedback` with `{ "rating": 1..10, "options"?: [...], "comment"?: "<=500 chars" }` returns `201` with `{ "id", "eventId", "submittedAt" }`. Errors always include `code` (`INVALID_FEEDBACK`, `NOT_ATTENDED`, `EVENT_NOT_FOUND`, `EVENT_NOT_ENDED`, `EVENT_CANCELLED`, `FEEDBACK_ALREADY_SUBMITTED`, `RATE_LIMITED`).
 * **Export CSV (organizer / admin):** `GET /events/:eventId/attendance/export` returns `text/csv` with columns `name,email,roll_number,department,year_of_study,marked_at,points,rating,feedback_options,comment` (`marked_at` in IST, `feedback_options` joined with `;`, formulas escaped with `'`).
 * **END EVENT:** Updating `endTime` to the current time on an ongoing published event via `PATCH /events/:id` is allowed (5-minute tolerance for clock/network latency) and revokes live QR sessions.
+* **Clubs:** an organizer creates events only for a club they lead (`403 NOT_YOUR_CLUB`), an admin for any club. An organizer with no club gets `403 NO_CLUB`; the app team links them on the user's page. Without `clubId`, an organizer of one club gets that club.
 * **Managed events:** each item of `GET /events/manage` has `attendanceCount` and `club`.
-* **Results:** `POST` and `PUT /points/events/:eventId/results` answer `409 EVENT_NOT_ENDED` until the event has ended.
+* **Results:** `POST` and `PUT /points/events/:eventId/results` answer `409 EVENT_NOT_ENDED` until the event has ended, and `409 WINNER_NOT_CHECKED_IN` when a winner did not check in. The message names them.
