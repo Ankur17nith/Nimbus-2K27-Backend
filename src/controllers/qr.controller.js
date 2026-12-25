@@ -153,18 +153,19 @@ export function createQrController({
     }),
 
     /**
-     * POST /api/v1/attendance/scan   body: { "payload": "<scanned QR text>", "deviceId"?: "..." }
+     * POST /api/v1/attendance/scan   body: { "payload": "<scanned QR text>", "deviceId"?: "...", "eventId"?: "<uuid>" }
      * Student identity comes from req.user, never from the body.
      */
     scan: handle(async (req, res) => {
       const user = requireUser(req);
       const headerDeviceId =
         typeof req.get === "function" ? req.get("x-device-id") : undefined;
-      const { payload, deviceId } = validateScanBody(req.body, headerDeviceId);
+      const { payload, deviceId, eventId } = validateScanBody(req.body, headerDeviceId);
       const data = await qrScanService.scan({
         payload,
         userId: user.id,
         ...(deviceId ? { deviceId } : {}),
+        ...(eventId ? { eventId } : {}),
       });
 
       noStore(res);

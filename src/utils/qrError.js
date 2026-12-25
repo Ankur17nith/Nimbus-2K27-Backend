@@ -23,6 +23,7 @@ const DEFINITIONS = Object.freeze({
   EVENT_CANCELLED: [409, "This event has been cancelled"],
   ATTENDANCE_NOT_OPEN_YET: [409, "Attendance has not opened yet"],
   ATTENDANCE_CLOSED: [409, "Attendance is closed for this event"],
+  WRONG_EVENT: [409, "This QR code belongs to a different event"],
   ALREADY_MARKED: [409, "Attendance already marked for this event"],
   DEVICE_ALREADY_USED: [
     409,
