@@ -517,3 +517,36 @@ describe("points.service: idempotency keys", () => {
     );
   });
 });
+
+describe("event results", () => {
+  const admin = { id: ADMIN_ID, role: "ADMIN" };
+
+  it("lists the winners that still hold their bonus, for whoever runs the event", async () => {
+    const service = createPointsService({
+      getDb: async () => ({
+        event: {
+          findUnique: async ({ where }) =>
+            where.id === EVENT_ID
+              ? { id: EVENT_ID, pointTier: "SMALL", createdById: "someone", organizers: [] }
+              : null,
+        },
+        pointsLedger: {
+          findMany: async ({ where }) => {
+            assert.deepEqual(where, { eventId: EVENT_ID, reason: "WINNER_BONUS", reversedBy: null });
+            return [{ userId: STUDENT_1, amount: 45, note: "Solo winner", user: { name: "Asha" } }];
+          },
+        },
+      }),
+    });
+    assert.deepEqual(await service.getEventResults(EVENT_ID, admin), {
+      eventId: EVENT_ID,
+      tier: "small",
+      winners: [{ userId: STUDENT_1, name: "Asha", amount: 45, note: "Solo winner" }],
+    });
+    await assert.rejects(
+      service.getEventResults(EVENT_ID, { id: STUDENT_1, role: "ORGANIZER" }),
+      (e) => e.statusCode === 403
+    );
+    await assert.rejects(service.getEventResults(STUDENT_1, admin), (e) => e.statusCode === 404);
+  });
+});

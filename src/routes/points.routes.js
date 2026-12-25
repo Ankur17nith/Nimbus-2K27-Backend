@@ -3,6 +3,7 @@ import { requireAuth, requireRole } from "../middleware/auth.middleware.js";
 import {
   declareResults,
   getMyPoints,
+  getResults,
   reverseEntry,
   reviseResults,
 } from "../controllers/points.controller.js";
@@ -10,6 +11,12 @@ import {
 const router = express.Router();
 
 router.get("/me", requireAuth, getMyPoints);
+router.get(
+  "/events/:eventId/results",
+  requireAuth,
+  requireRole("ADMIN", "ORGANIZER"),
+  getResults
+);
 router.post(
   "/events/:eventId/results",
   requireAuth,

@@ -337,6 +337,45 @@ export function createPointsService({ getDb = defaultGetDb, now = () => new Date
 
   return {
     /**
+     * The winners of an event that still hold their bonus, best first. An empty
+     * list means results are not declared yet.
+     * @param {string} eventId
+     * @param {{ id: string, role?: string }} actor
+     */
+    async getEventResults(eventId, actor) {
+      if (!actor?.id) throw new HttpError(401, "Authentication required");
+      const db = await getDb();
+      const event = await db.event.findUnique({
+        where: { id: eventId },
+        select: {
+          id: true,
+          pointTier: true,
+          createdById: true,
+          organizers: { where: { userId: actor.id }, take: 1, select: { userId: true } },
+        },
+      });
+      if (!event) throw new HttpError(404, "Event not found");
+      if (!canManageEvent(actor, event)) {
+        throw new HttpError(403, "You are not allowed to see results for this event");
+      }
+      const rows = await db.pointsLedger.findMany({
+        where: { eventId, reason: "WINNER_BONUS", reversedBy: null },
+        orderBy: [{ amount: "desc" }, { createdAt: "asc" }, { id: "asc" }],
+        select: { userId: true, amount: true, note: true, user: { select: { name: true } } },
+      });
+      return {
+        eventId: event.id,
+        tier: String(event.pointTier ?? "STANDARD").toLowerCase(),
+        winners: rows.map((row) => ({
+          userId: row.userId,
+          name: row.user.name,
+          amount: row.amount,
+          note: row.note ?? null,
+        })),
+      };
+    },
+
+    /**
      * Declares event results and credits computed winner bonuses into the ledger.
      * Rejects if active (unreversed) WINNER_BONUS entries already exist for the event.
      *
