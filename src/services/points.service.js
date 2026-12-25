@@ -254,7 +254,7 @@ async function lockEvent(tx, eventId) {
  * Implements the Club Event & Workshop Point System.
  * @param {{ getDb?: () => Promise<any> }} [deps]
  */
-export function createPointsService({ getDb = defaultGetDb } = {}) {
+export function createPointsService({ getDb = defaultGetDb, now = () => new Date() } = {}) {
   async function loadAndValidateForResults(db, eventId, winners, actor) {
     if (!actor?.id) throw new HttpError(401, "Authentication required");
     const actorRole = String(actor.role ?? "").toUpperCase();
@@ -268,6 +268,7 @@ export function createPointsService({ getDb = defaultGetDb } = {}) {
         id: true,
         title: true,
         status: true,
+        startTime: true,
         pointTier: true,
         createdById: true,
         organizers: {
@@ -291,6 +292,10 @@ export function createPointsService({ getDb = defaultGetDb } = {}) {
         409,
         `Cannot declare results for an event with status '${String(event.status).toLowerCase()}'`
       );
+    }
+
+    if (event.startTime > now()) {
+      throw new HttpError(409, "Cannot declare results before the event has started");
     }
 
     const allUserIds = winners.flatMap((w) => w.userIds);

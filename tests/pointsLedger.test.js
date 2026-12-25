@@ -466,3 +466,25 @@ describe("points.service: event results, team awards, revisions, and reversals",
     assert.equal(res.statusCode, 200);
   });
 });
+
+describe("points.service: results wait for the event to start", () => {
+  it("rejects declare and revise before the start time, and allows them from it", async () => {
+    const db = makePointsDb();
+    db._store.events.get(EVENT_ID).startTime = new Date(T0);
+    let clock = T0 - 1;
+    const service = createPointsService({ getDb: async () => db, now: () => new Date(clock) });
+    const admin = { id: ADMIN_ID, role: "ADMIN" };
+    const body = validateDeclareResultsBody({ mode: "SOLO", winners: [{ userId: STUDENT_1 }] });
+
+    for (const method of ["declareEventResults", "reviseEventResults"]) {
+      await assert.rejects(
+        service[method](EVENT_ID, body, admin),
+        (e) => e instanceof HttpError && e.statusCode === 409
+      );
+    }
+    assert.equal(db._store.ledger.length, 0);
+
+    clock = T0;
+    assert.equal((await service.declareEventResults(EVENT_ID, body, admin)).awardsCount, 1);
+  });
+});

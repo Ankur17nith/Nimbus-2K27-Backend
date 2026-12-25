@@ -840,7 +840,7 @@ paths:
   /points/events/{eventId}/results:
     post:
       tags: [Points]
-      summary: Declare event results (ADMIN / ORGANIZER)
+      summary: Declare event results (ADMIN / ORGANIZER; 409 before the event starts)
       security:
         - BearerAuth: []
       parameters:
