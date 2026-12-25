@@ -205,7 +205,9 @@ function makeFullFakeDb({ eventPoints = 50 } = {}) {
         return list.slice(skip, skip + take).map((a) => ({
           ...a,
           user: users.get(a.userId),
-          points: ledger.filter((l) => l.attendanceId === a.id && l.reason === "ATTENDANCE"),
+          points: ledger
+            .filter((l) => l.attendanceId === a.id && l.reason === "ATTENDANCE")
+            .map((l) => ({ ...l, reversedBy: ledger.find((r) => r.reversesEntryId === l.id) ?? null })),
         }));
       },
       async create({ data }) {
@@ -258,6 +260,15 @@ function makeFullFakeDb({ eventPoints = 50 } = {}) {
             if (where.userId && l.userId !== where.userId) return false;
             if (where.eventId && l.eventId !== where.eventId) return false;
             if (where.reason && l.reason !== where.reason) return false;
+            if (
+              where.OR &&
+              !where.OR.some((c) =>
+                c.reason
+                  ? l.reason === c.reason
+                  : ledger.find((o) => o.id === l.reversesEntryId)?.reason === c.reversesEntry.is.reason
+              )
+            )
+              return false;
             return true;
           })
           .reduce((acc, l) => acc + l.amount, 0);
@@ -427,6 +438,25 @@ describe("points + device guard + live count + records integration", () => {
     assert.equal(records.items.length, 1);
     assert.equal(records.items[0].user.name, "Alice");
     assert.equal(records.items[0].pointsAwarded, 15);
+
+    // Reversing Alice's award removes it from her row and from the event total.
+    const award = db._store.ledger[0];
+    db._store.ledger.push({
+      ...award,
+      id: "pts-reversal",
+      reason: "REVERSAL",
+      amount: -award.amount,
+      reversesEntryId: award.id,
+      idempotencyKey: null,
+    });
+    const after = await qr.getEventAttendees(
+      EVENT_ID,
+      { id: ORGANIZER_ID, role: "ORGANIZER" },
+      { limit: 10, offset: 0, search: "23BCS001" }
+    );
+    assert.equal(after.summary.totalPointsAwarded, 15);
+    assert.equal(after.items[0].pointsAwarded, 0);
+    assert.equal("points" in after.event, false);
   });
 
   it("controller scan forwards deviceId only when provided", async () => {
