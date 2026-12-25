@@ -101,7 +101,9 @@ paths:
       summary: Health check
       responses:
         "200":
-          description: Service healthy
+          description: Service and database healthy
+        "503":
+          description: DATABASE_UNAVAILABLE
 
   /auth/register:
     post:
