@@ -24,6 +24,8 @@ const CONFIG = loadQrConfig({
   QR_SIGNING_SECRET: SECRET,
   QR_ROTATION_SECONDS: "20",
   QR_GRACE_SECONDS: "5",
+  // Most cases here scan without a device; the default is covered in qr.config tests.
+  QR_REQUIRE_DEVICE_ID: "false",
 });
 
 const EVENT_ID = "11111111-1111-4111-8111-111111111111";

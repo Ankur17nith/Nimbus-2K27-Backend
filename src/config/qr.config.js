@@ -70,7 +70,8 @@ export function loadQrConfig(env = process.env) {
   ) {
     throw new Error("QR_REQUIRE_DEVICE_ID must be true or false");
   }
-  const requireDeviceId = rawRequireDevice === "true";
+  // On unless explicitly disabled: without a device ID the same-phone guard cannot run.
+  const requireDeviceId = rawRequireDevice !== "false";
 
   return Object.freeze({
     secret,
