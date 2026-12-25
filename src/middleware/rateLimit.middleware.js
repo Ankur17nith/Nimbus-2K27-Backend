@@ -119,7 +119,7 @@ export function createRateLimiter({
   };
 }
 
-function readPositiveLimit(raw, fallback) {
+export function readPositiveLimit(raw, fallback) {
   if (raw === undefined || raw === "") return fallback;
   const parsed = Number(raw.trim());
   return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
