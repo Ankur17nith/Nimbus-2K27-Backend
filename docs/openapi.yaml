@@ -65,6 +65,20 @@ components:
         role:
           type: string
           enum: [STUDENT, ORGANIZER, ADMIN]
+        redirectTo:
+          type: string
+          enum: [student_home, admin_dashboard]
+          description: admin_dashboard for ORGANIZER and ADMIN
+        club:
+          type: object
+          nullable: true
+          description: The user's first active club membership, leads first
+          properties:
+            id:
+              type: string
+              format: uuid
+            name:
+              type: string
         lastLoginAt:
           type: string
           format: date-time
@@ -904,13 +918,17 @@ paths:
                 deviceId:
                   type: string
                   example: android-device-uuid
+                eventId:
+                  type: string
+                  format: uuid
+                  description: The event the student opened. A code for another event answers WRONG_EVENT.
       responses:
         "201":
           description: Attendance recorded and event points credited
         "400":
           description: INVALID_QR or DEVICE_ID_REQUIRED
         "409":
-          description: ALREADY_MARKED, DEVICE_ALREADY_USED, ATTENDANCE_CLOSED, EVENT_CANCELLED
+          description: WRONG_EVENT, ALREADY_MARKED, DEVICE_ALREADY_USED, ATTENDANCE_CLOSED, EVENT_CANCELLED
         "410":
           description: QR_CODE_EXPIRED, QR_SESSION_REVOKED, QR_SESSION_EXPIRED
         "429":
