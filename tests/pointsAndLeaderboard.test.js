@@ -711,6 +711,36 @@ describe("leaderboard.service & controller (clubs have no points)", () => {
     assert.ok(boardAfterReadd.items.some((c) => c.id === CLUB_1 && c.rank === 3));
   });
 
+  it("locks the club ranking before every change", async () => {
+    const calls = [];
+    const stop = new Error("stop after first read");
+    const read = async () => {
+      calls.push("read");
+      throw stop;
+    };
+    const tx = {
+      async $executeRaw() {
+        calls.push("lock");
+      },
+      club: { findUnique: read, findMany: read },
+    };
+    const service = createLeaderboardService({
+      getDb: async () => ({ $transaction: (fn) => fn(tx) }),
+    });
+    const admin = { id: STUDENT_1, role: "ADMIN" };
+
+    for (const change of [
+      () => service.addClub({ name: "AI Club" }, admin),
+      () => service.removeClub(CLUB_1, {}, admin),
+      () => service.moveClub(CLUB_1, { direction: "up" }, admin),
+      () => service.reorderClubs({ orderedClubIds: [CLUB_1, CLUB_2] }, admin),
+    ]) {
+      calls.length = 0;
+      await assert.rejects(change(), stop);
+      assert.deepEqual(calls, ["lock", "read"]);
+    }
+  });
+
   it("enforces 401/403 on leaderboard write endpoints, protects the students route", async () => {
     const { readFile } = await import("node:fs/promises");
     const { requireAuth, requireRole } = await import("../src/middleware/auth.middleware.js");
