@@ -1,14 +1,16 @@
 /**
  * Sends one-time codes by email.
- *   SMTP_URL   e.g. smtps://user:pass@smtp.example.com:465   (required in production)
+ *   SMTP_URL   e.g. smtps://user:pass@smtp.example.com:465   (required outside development/test)
  *   MAIL_FROM  sender address
- * Without SMTP_URL outside production, the code is printed to the server log.
+ * Without SMTP_URL in development or test, the code is printed to the server log.
  */
+import { isDevOrTest } from "../config/runtimeEnv.js";
+
 let transport;
 
 export function assertMailConfig(env = process.env) {
-  if (env.NODE_ENV === "production" && (!env.SMTP_URL || !env.MAIL_FROM)) {
-    throw new Error("SMTP_URL and MAIL_FROM must be set in production");
+  if (!isDevOrTest(env) && (!env.SMTP_URL || !env.MAIL_FROM)) {
+    throw new Error("SMTP_URL and MAIL_FROM must be set unless NODE_ENV is development or test");
   }
 }
 

@@ -18,7 +18,8 @@ to point at a migrated database with "test" in its URL. They delete its data.
 
 ## Deployment
 
-- Set `NODE_ENV=production`, both secrets, `SMTP_URL` and `MAIL_FROM`.
+- Set `NODE_ENV=production`, both secrets, `SMTP_URL` and `MAIL_FROM`. If `NODE_ENV` is missing or
+  anything other than `development` or `test`, the server will not start without them.
 - Set `ADMIN_EMAIL` / `POINTS_ADMIN_EMAIL` before opening sign-up, then run `npm run seed:admin`.
 - Run `npx prisma migrate deploy` before starting the new version.
 - Behind a proxy, set `TRUST_PROXY=true`, or all users share one rate limit.
