@@ -123,6 +123,8 @@ The device ID is **required** (4-128 characters). Without it the scan returns `4
 
 ## Profile: verified roll numbers
 
+A student who signs in with a college address such as `21bce001@nith.ac.in` gets the roll number `21BCE001` from it, already `VERIFIED`. Other addresses leave it empty.
+
 When `studentProfile.verificationStatus` is `VERIFIED`, show the roll number as read-only. `PATCH /profile/me` with a different roll number returns `409` and saves nothing, including other fields in the same request.
 
 ---
