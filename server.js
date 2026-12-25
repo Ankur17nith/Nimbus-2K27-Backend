@@ -21,7 +21,8 @@ import {
     securityHeaders,
 } from "./src/middleware/security.middleware.js";
 import rejectNullCharacters from "./src/middleware/nullChar.middleware.js";
-import { assertMailConfig } from "./src/utils/mailer.js";
+import { assertMailConfig, checkMailServer } from "./src/utils/mailer.js";
+import { prisma } from "./src/lib/prisma.js";
 import notFound from "./src/middleware/notFound.middleware.js";
 import errorHandler from "./src/middleware/error.middleware.js";
 
@@ -66,9 +67,21 @@ const isMain =
     path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 
 if (isMain) {
-    app.listen(PORT, () => {
+    const server = app.listen(PORT, () => {
         console.log(`Nimbus backend running on port ${PORT}`);
+        checkMailServer();
     });
+
+    // Finish running requests before a deploy or "docker compose stop" ends the process.
+    for (const signal of ["SIGTERM", "SIGINT"]) {
+        process.once(signal, () => {
+            server.close(async () => {
+                await prisma.$disconnect();
+                process.exit(0);
+            });
+            setTimeout(() => process.exit(1), 8000).unref();
+        });
+    }
 }
 
 export default app;

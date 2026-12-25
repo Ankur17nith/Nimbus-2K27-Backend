@@ -65,6 +65,20 @@ components:
         role:
           type: string
           enum: [STUDENT, ORGANIZER, ADMIN]
+        redirectTo:
+          type: string
+          enum: [student_home, admin_dashboard]
+          description: admin_dashboard for ORGANIZER and ADMIN
+        club:
+          type: object
+          nullable: true
+          description: The user's first active club membership, leads first
+          properties:
+            id:
+              type: string
+              format: uuid
+            name:
+              type: string
         lastLoginAt:
           type: string
           format: date-time
@@ -101,7 +115,9 @@ paths:
       summary: Health check
       responses:
         "200":
-          description: Service healthy
+          description: Service and database healthy
+        "503":
+          description: DATABASE_UNAVAILABLE
 
   /auth/register:
     post:
@@ -289,7 +305,7 @@ paths:
   /auth/google:
     post:
       tags: [Auth]
-      summary: Sign in with Google ID token (disabled until GOOGLE_CLIENT_IDS is set)
+      summary: Sign in with Google ID token (off until FIREBASE_PROJECT_ID or GOOGLE_CLIENT_IDS is set)
       requestBody:
         required: true
         content:
@@ -902,13 +918,17 @@ paths:
                 deviceId:
                   type: string
                   example: android-device-uuid
+                eventId:
+                  type: string
+                  format: uuid
+                  description: The event the student opened. A code for another event answers WRONG_EVENT.
       responses:
         "201":
           description: Attendance recorded and event points credited
         "400":
           description: INVALID_QR or DEVICE_ID_REQUIRED
         "409":
-          description: ALREADY_MARKED, DEVICE_ALREADY_USED, ATTENDANCE_CLOSED, EVENT_CANCELLED
+          description: WRONG_EVENT, ALREADY_MARKED, DEVICE_ALREADY_USED, ATTENDANCE_CLOSED, EVENT_CANCELLED
         "410":
           description: QR_CODE_EXPIRED, QR_SESSION_REVOKED, QR_SESSION_EXPIRED
         "429":
@@ -934,9 +954,26 @@ paths:
           description: User points balance and history
 
   /points/events/{eventId}/results:
+    get:
+      tags: [Points]
+      summary: Current winners and their bonus; empty before results are declared (ADMIN / ORGANIZER)
+      security:
+        - BearerAuth: []
+      parameters:
+        - in: path
+          name: eventId
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: "{ eventId, tier, winners: [{ userId, name, amount, note }] }"
+        "403":
+          description: Not an event this organizer manages
     post:
       tags: [Points]
-      summary: Declare event results (ADMIN / ORGANIZER; 409 before the event starts)
+      summary: Declare event results (ADMIN / ORGANIZER; 409 EVENT_NOT_ENDED before the event ends)
       security:
         - BearerAuth: []
       parameters:
@@ -1196,6 +1233,77 @@ paths:
         "200":
           description: Ranked student entries plus caller summary (me)
 
+  /admin/users:
+    get:
+      tags: [Admin Users]
+      summary: List and search users (ADMIN)
+      security:
+        - BearerAuth: []
+      parameters:
+        - in: query
+          name: search
+          description: Part of a name, email or roll number
+          schema:
+            type: string
+            maxLength: 100
+        - in: query
+          name: role
+          schema:
+            type: string
+            enum: [STUDENT, ORGANIZER, ADMIN]
+        - in: query
+          name: limit
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+        - in: query
+          name: offset
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        "200":
+          description: "{ items: [{ id, name, email, role, isActive, rollNumber, club }], pagination }"
+        "403":
+          description: FORBIDDEN
+
+  /admin/users/{userId}/points:
+    get:
+      tags: [Admin Users]
+      summary: A user and their points entries, newest first (ADMIN)
+      security:
+        - BearerAuth: []
+      parameters:
+        - in: path
+          name: userId
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - in: query
+          name: limit
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+        - in: query
+          name: offset
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        "200":
+          description: "{ user, totalPoints, items: [{ id, amount, reason, note, event, createdAt, reversible }], pagination }"
+        "403":
+          description: FORBIDDEN
+        "404":
+          description: USER_NOT_FOUND
+
   /admin/users/{userId}/role:
     patch:
       tags: [Admin Users]
@@ -1220,13 +1328,17 @@ paths:
                 role:
                   type: string
                   enum: [STUDENT, ORGANIZER, ADMIN]
+                clubId:
+                  type: string
+                  format: uuid
+                  description: Only with ORGANIZER. The club they run events for.
       responses:
         "200":
           description: Updated user
         "403":
           description: FORBIDDEN
         "404":
-          description: USER_NOT_FOUND
+          description: USER_NOT_FOUND or CLUB_NOT_FOUND
         "409":
           description: SELF_MODIFICATION_FORBIDDEN
 

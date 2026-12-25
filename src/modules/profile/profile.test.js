@@ -167,6 +167,7 @@ describe("Member 4 — Profile & Club Memberships API", () => {
                 isProfileComplete: false,
                 memberships: [],
                 totalPoints: 0,
+                attendedCount: 0,
                 attendance: {
                     items: [],
                     nextCursor: null,
@@ -287,6 +288,7 @@ describe("Member 4 — Profile & Club Memberships API", () => {
             expect(page1.status).toBe(200);
             expect(page1.body.data.isProfileComplete).toBe(true);
             expect(page1.body.data.totalPoints).toBe(70);
+            expect(page1.body.data.attendedCount).toBe(3);
             expect(page1.body.data.memberships).toHaveLength(2);
             expect(page1.body.data.memberships.map((m) => m.club.name)).toEqual([
                 "Robotics",

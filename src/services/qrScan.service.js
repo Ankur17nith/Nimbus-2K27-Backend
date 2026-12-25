@@ -58,11 +58,12 @@ async function resolveUniqueConflictError(db, err, { eventId, userId, deviceHash
  *   4. active user status           -> UNAUTHENTICATED / USER_INACTIVE
  *   5. session exists               -> INVALID_QR
  *   6. session revoked / ended      -> QR_SESSION_REVOKED / QR_SESSION_EXPIRED
- *   7. event cancelled / unpublished-> EVENT_CANCELLED / EVENT_NOT_PUBLISHED
- *   8. already marked               -> ALREADY_MARKED
- *   9. attendance window            -> ATTENDANCE_NOT_OPEN_YET / ATTENDANCE_CLOSED
- *  10. same-device proxy check      -> DEVICE_ALREADY_USED
- *  11. atomic insert + points award (unique constraints guard against races)
+ *   7. session is for another event -> WRONG_EVENT (only when eventId is sent)
+ *   8. event cancelled / unpublished-> EVENT_CANCELLED / EVENT_NOT_PUBLISHED
+ *   9. already marked               -> ALREADY_MARKED
+ *  10. attendance window            -> ATTENDANCE_NOT_OPEN_YET / ATTENDANCE_CLOSED
+ *  11. same-device proxy check      -> DEVICE_ALREADY_USED
+ *  12. atomic insert + points award (unique constraints guard against races)
  *
  * @param {{
  *   getDb?: () => Promise<any>,
@@ -79,9 +80,10 @@ export function createQrScanService({
 } = {}) {
   return {
     /**
-     * @param {{ payload: string, userId: string | null | undefined, deviceId?: string | null }} input
+     * @param {{ payload: string, userId: string | null | undefined, deviceId?: string | null, eventId?: string | null }} input
+     * `eventId` is the event the student opened; leave it out to accept any event's code.
      */
-    async scan({ payload, userId, deviceId = null }) {
+    async scan({ payload, userId, deviceId = null, eventId = null }) {
       if (!userId) throw qrError("UNAUTHENTICATED");
 
       const config = getConfig();
@@ -143,6 +145,8 @@ export function createQrScanService({
       if (!session) throw qrError("INVALID_QR");
       if (session.revokedAt) throw qrError("QR_SESSION_REVOKED");
       if (session.expiresAt <= currentTime) throw qrError("QR_SESSION_EXPIRED");
+
+      if (eventId && eventId !== session.eventId) throw qrError("WRONG_EVENT");
 
       const { event } = session;
       if (event.status === "CANCELLED") throw qrError("EVENT_CANCELLED");

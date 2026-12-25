@@ -6,7 +6,33 @@
  */
 import { isDevOrTest } from "../config/runtimeEnv.js";
 
+const SMTP_TIMEOUT_MS = 10_000;
+
 let transport;
+
+async function getTransport() {
+  if (!transport) {
+    const { default: nodemailer } = await import("nodemailer");
+    transport = nodemailer.createTransport({
+      url: process.env.SMTP_URL,
+      connectionTimeout: SMTP_TIMEOUT_MS,
+      greetingTimeout: SMTP_TIMEOUT_MS,
+      socketTimeout: SMTP_TIMEOUT_MS,
+    });
+  }
+  return transport;
+}
+
+/** Logs a wrong SMTP setting at startup. Google sign-in works without mail, so it does not stop the server. */
+export async function checkMailServer() {
+  if (!process.env.SMTP_URL) return;
+  try {
+    await (await getTransport()).verify();
+    console.log("Mail server is ready");
+  } catch (err) {
+    console.error("Mail server check failed:", err.message);
+  }
+}
 
 export function assertMailConfig(env = process.env) {
   if (!isDevOrTest(env) && (!env.SMTP_URL || !env.MAIL_FROM)) {
@@ -23,9 +49,5 @@ export async function sendCodeEmail({ to, code, purpose }) {
     if (process.env.NODE_ENV !== "test") console.log(`[MAIL:dev] ${to} ${purpose} code: ${code}`);
     return;
   }
-  if (!transport) {
-    const { default: nodemailer } = await import("nodemailer");
-    transport = nodemailer.createTransport(process.env.SMTP_URL);
-  }
-  await transport.sendMail({ from: process.env.MAIL_FROM, to, subject, text });
+  await (await getTransport()).sendMail({ from: process.env.MAIL_FROM, to, subject, text });
 }

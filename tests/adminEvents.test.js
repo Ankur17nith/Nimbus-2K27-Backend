@@ -29,6 +29,7 @@ function makeAdminEventsDb() {
     [CLUB_ID, { id: CLUB_ID, name: "ACM", isActive: true, deletedAt: null }],
   ]);
   const events = new Map();
+  const memberships = [{ userId: ORG_ID, clubId: CLUB_ID }];
   const organizerLinks = [];
   const qrSessions = [];
 
@@ -42,6 +43,13 @@ function makeAdminEventsDb() {
     user: {
       async findUnique({ where }) {
         return users.get(where.id) ?? null;
+      },
+    },
+    clubMembership: {
+      async findMany({ where }) {
+        assert.equal(where.memberRole, "LEAD");
+        assert.equal(where.status, "ACTIVE");
+        return memberships.filter((m) => m.userId === where.userId);
       },
     },
     eventOrganizer: {
@@ -342,8 +350,13 @@ describe("adminEvents.service", () => {
       (e) => e instanceof HttpError && e.statusCode === 409
     );
 
+    const row = [...db._store.events.values()][0];
+    row.club = { id: "club-1", name: "Robotics Club", isActive: true };
+    row._count = { attendances: 62 };
     const listed = await service.listManageableEvents(org);
     assert.equal(listed.items.length, 1);
+    assert.equal(listed.items[0].attendanceCount, 62);
+    assert.deepEqual(listed.items[0].club, { id: "club-1", name: "Robotics Club" });
   });
 
   it("adminEvents.controller handles create and status codes", async () => {
@@ -684,5 +697,48 @@ describe("adminEvents.service: live QR sessions follow the attendance window", (
     await update({ title: "Renamed" });
     assert.equal(session.revokedAt, null);
     assert.equal(session.expiresAt.getTime(), at(60).getTime());
+  });
+});
+
+describe("adminEvents.service: an organizer works for their own club", () => {
+  const OTHER = "66666666-6666-4666-8666-666666666666";
+  const org = { id: ORG_ID, role: "ORGANIZER" };
+  const admin = { id: ADMIN_ID, role: "ADMIN" };
+  const input = (clubId) =>
+    validateCreateEventBody({
+      title: "Talk",
+      startTime: "2026-12-21T10:00:00.000Z",
+      endTime: "2026-12-21T12:00:00.000Z",
+      ...(clubId ? { clubId } : {}),
+    });
+  const refused = (code) => (e) => e instanceof HttpError && e.statusCode === 403 && e.code === code;
+
+  function setup(led = [CLUB_ID]) {
+    const db = makeAdminEventsDb();
+    db.club.findUnique = async () => ({ id: "any", isActive: true, deletedAt: null });
+    db.clubMembership.findMany = async () => led.map((clubId) => ({ clubId }));
+    return createAdminEventsService({ getDb: async () => db, now: () => new Date(T0) });
+  }
+
+  it("refuses another club on create and on edit, but not for an admin", async () => {
+    const service = setup();
+    await assert.rejects(service.createEvent(input(OTHER), org), refused("NOT_YOUR_CLUB"));
+    const { event } = await service.createEvent(input(CLUB_ID), org);
+    await assert.rejects(service.updateEvent(event.id, { clubId: OTHER }, org), refused("NOT_YOUR_CLUB"));
+    await service.updateEvent(event.id, { clubId: CLUB_ID, title: "Same club" }, org);
+    await service.updateEvent(event.id, { clubId: OTHER }, admin);
+    await service.createEvent(input(OTHER), admin);
+  });
+
+  it("fills in the only club, and asks when there are several or none", async () => {
+    const one = setup();
+    const { event } = await one.createEvent(input(), org);
+    assert.equal(event.clubId ?? event.club?.id, CLUB_ID);
+
+    const two = setup([CLUB_ID, OTHER]);
+    await two.createEvent(input(OTHER), org);
+    await assert.rejects(two.createEvent(input(), org), (e) => e.statusCode === 400);
+
+    await assert.rejects(setup([]).createEvent(input(CLUB_ID), org), refused("NO_CLUB"));
   });
 });

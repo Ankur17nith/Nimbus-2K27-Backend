@@ -25,7 +25,7 @@ const CLUB_ID = "44444444-4444-4444-8444-444444444444";
 const EVENT_ID = "55555555-5555-4555-8555-555555555555";
 const DRAFT_EVENT_ID = "55555555-5555-4555-8555-555555555556";
 
-function makePointsDb({ pointTier = "STANDARD" } = {}) {
+function makePointsDb({ pointTier = "STANDARD", absent = new Set() } = {}) {
   const users = new Map([
     [STUDENT_1, { id: STUDENT_1, name: "Alice", isActive: true, deletedAt: null }],
     [STUDENT_2, { id: STUDENT_2, name: "Bob", isActive: true, deletedAt: null }],
@@ -70,6 +70,11 @@ function makePointsDb({ pointTier = "STANDARD" } = {}) {
       async findMany({ where }) {
         const ids = where?.id?.in ?? [];
         return ids.map((id) => users.get(id)).filter(Boolean);
+      },
+    },
+    attendance: {
+      async findMany({ where }) {
+        return where.userId.in.filter((id) => !absent.has(id)).map((userId) => ({ userId }));
       },
     },
     eventOrganizer: {
@@ -467,10 +472,10 @@ describe("points.service: event results, team awards, revisions, and reversals",
   });
 });
 
-describe("points.service: results wait for the event to start", () => {
-  it("rejects declare and revise before the start time, and allows them from it", async () => {
+describe("points.service: results wait for the event to end", () => {
+  it("rejects declare and revise before the end time, and allows them from it", async () => {
     const db = makePointsDb();
-    db._store.events.get(EVENT_ID).startTime = new Date(T0);
+    db._store.events.get(EVENT_ID).endTime = new Date(T0);
     let clock = T0 - 1;
     const service = createPointsService({ getDb: async () => db, now: () => new Date(clock) });
     const admin = { id: ADMIN_ID, role: "ADMIN" };
@@ -486,6 +491,25 @@ describe("points.service: results wait for the event to start", () => {
 
     clock = T0;
     assert.equal((await service.declareEventResults(EVENT_ID, body, admin)).awardsCount, 1);
+  });
+});
+
+describe("points.service: winners must have checked in", () => {
+  it("refuses declare and revise, and names who is missing", async () => {
+    const db = makePointsDb({ absent: new Set([STUDENT_2]) });
+    const service = createPointsService({ getDb: async () => db });
+    const admin = { id: ADMIN_ID, role: "ADMIN" };
+    const body = validateDeclareResultsBody({
+      mode: "EQUAL",
+      winners: [{ userId: STUDENT_1 }, { userId: STUDENT_2 }],
+    });
+    for (const method of ["declareEventResults", "reviseEventResults"]) {
+      await assert.rejects(
+        service[method](EVENT_ID, body, admin),
+        (e) => e.statusCode === 409 && e.code === "WINNER_NOT_CHECKED_IN" && e.message.endsWith(": Bob")
+      );
+    }
+    assert.equal(db._store.ledger.length, 0);
   });
 });
 
@@ -515,5 +539,38 @@ describe("points.service: idempotency keys", () => {
       service.declareEventResults(EVENT_ID, body(), admin),
       (e) => e instanceof HttpError && e.statusCode === 409
     );
+  });
+});
+
+describe("event results", () => {
+  const admin = { id: ADMIN_ID, role: "ADMIN" };
+
+  it("lists the winners that still hold their bonus, for whoever runs the event", async () => {
+    const service = createPointsService({
+      getDb: async () => ({
+        event: {
+          findUnique: async ({ where }) =>
+            where.id === EVENT_ID
+              ? { id: EVENT_ID, pointTier: "SMALL", createdById: "someone", organizers: [] }
+              : null,
+        },
+        pointsLedger: {
+          findMany: async ({ where }) => {
+            assert.deepEqual(where, { eventId: EVENT_ID, reason: "WINNER_BONUS", reversedBy: null });
+            return [{ userId: STUDENT_1, amount: 45, note: "Solo winner", user: { name: "Asha" } }];
+          },
+        },
+      }),
+    });
+    assert.deepEqual(await service.getEventResults(EVENT_ID, admin), {
+      eventId: EVENT_ID,
+      tier: "small",
+      winners: [{ userId: STUDENT_1, name: "Asha", amount: 45, note: "Solo winner" }],
+    });
+    await assert.rejects(
+      service.getEventResults(EVENT_ID, { id: STUDENT_1, role: "ORGANIZER" }),
+      (e) => e.statusCode === 403
+    );
+    await assert.rejects(service.getEventResults(STUDENT_1, admin), (e) => e.statusCode === 404);
   });
 });

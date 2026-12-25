@@ -24,11 +24,11 @@ export function validateUuidParam(value, name) {
 
 /**
  * Validates the body of POST /attendance/scan.
- * Only the payload (and optional deviceId) are accepted from the client. Any userId
+ * Only the payload (and optional deviceId and eventId) are accepted from the client. Any userId
  * in the body is ignored on purpose: the student comes from the authenticated session.
  * @param {unknown} body
  * @param {unknown} [headerDeviceId]
- * @returns {{ payload: string, deviceId: string | null }}
+ * @returns {{ payload: string, deviceId: string | null, eventId: string | null }}
  */
 export function validateScanBody(body, headerDeviceId) {
   const payload = body && typeof body === "object" ? body.payload : undefined;
@@ -71,7 +71,12 @@ export function validateScanBody(body, headerDeviceId) {
     deviceId = trimmedDevice;
   }
 
-  return { payload: trimmed, deviceId };
+  const eventId =
+    body.eventId === undefined || body.eventId === null
+      ? null
+      : validateUuidParam(body.eventId, "eventId");
+
+  return { payload: trimmed, deviceId, eventId };
 }
 
 /**

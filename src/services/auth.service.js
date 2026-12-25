@@ -1,3 +1,4 @@
+import { saveRollNumber } from "./rollNumber.service.js";
 import { createHmac, randomInt } from "node:crypto";
 import { getAuthConfig } from "../config/auth.config.js";
 import { HttpError } from "../utils/httpError.js";
@@ -73,8 +74,13 @@ const GOOGLE_FAILURE_MAP = Object.freeze({
   ],
 });
 
+/** Clubs run their events from the app's admin side, so organizers use it too. */
+function usesAdminSide(role) {
+  return ["ADMIN", "ORGANIZER"].includes(String(role ?? "").toUpperCase());
+}
+
 function formatAuthUser(user) {
-  const roleUpper = String(user.role ?? "STUDENT").toUpperCase();
+  const club = user.memberships?.[0]?.club;
   return {
     id: user.id,
     email: user.email,
@@ -82,7 +88,8 @@ function formatAuthUser(user) {
     name: user.name,
     pictureUrl: user.pictureUrl ?? null,
     role: user.role,
-    redirectTo: roleUpper === "ADMIN" ? "admin_dashboard" : "student_home",
+    redirectTo: usesAdminSide(user.role) ? "admin_dashboard" : "student_home",
+    club: club ? { id: club.id, name: club.name } : null,
     lastLoginAt: user.lastLoginAt ? user.lastLoginAt.toISOString() : null,
   };
 }
@@ -99,6 +106,13 @@ const USER_AUTH_SELECT = {
   tokenVersion: true,
   deletedAt: true,
   lastLoginAt: true,
+  // The club shown on the admin side: one the user leads, else the first they joined.
+  memberships: {
+    where: { status: "ACTIVE", club: { isActive: true, deletedAt: null } },
+    orderBy: [{ memberRole: "desc" }, { joinedAt: "asc" }, { id: "asc" }],
+    take: 1,
+    select: { club: { select: { id: true, name: true } } },
+  },
 };
 
 /**
@@ -304,6 +318,7 @@ export function createAuthService({
   }
 
   async function startSession(tx, user, config, currentTime, userAgent) {
+    await saveRollNumber(tx, user);
     const { access, refresh, refreshExpiresAt } = issueSessionTokens(
       user,
       config,
@@ -336,11 +351,11 @@ export function createAuthService({
   }
 
   function requireAdminIfAsked(user, loginAs) {
-    if (loginAs === "admin" && String(user.role).toUpperCase() !== "ADMIN") {
+    if (loginAs === "admin" && !usesAdminSide(user.role)) {
       throw new AuthError(
         403,
         "ADMIN_ACCESS_DENIED",
-        "Only admin accounts can sign in via Admin Login"
+        "Only admin and organizer accounts can sign in via Admin Login"
       );
     }
   }
@@ -483,13 +498,8 @@ export function createAuthService({
           }
         }
 
-        if (loginAs === "admin" && String(user.role).toUpperCase() !== "ADMIN") {
-          throw new AuthError(
-            403,
-            "ADMIN_ACCESS_DENIED",
-            "Only admin accounts can sign in via Admin Login"
-          );
-        }
+        requireAdminIfAsked(user, loginAs);
+        await saveRollNumber(tx, user);
 
         const { access, refresh, refreshExpiresAt } = issueSessionTokens(
           user,
@@ -695,7 +705,7 @@ export function createAuthService({
     /**
      * Email sign-in. Unknown email and wrong password return the same generic error and
      * cost the same time (no account enumeration). `loginAs: "admin"` additionally
-     * requires an ADMIN account, matching the Google flow.
+     * requires an ADMIN or ORGANIZER account, matching the Google flow.
      *
      * @param {{ email: string, password: string, loginAs?: "student" | "admin", userAgent?: string | null }} input
      */

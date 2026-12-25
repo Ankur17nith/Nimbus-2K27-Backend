@@ -16,6 +16,26 @@ const ADMIN_USER_SELECT = {
   updatedAt: true,
 };
 
+const USER_LIST_SELECT = {
+  ...ADMIN_USER_SELECT,
+  studentProfile: { select: { rollNumber: true } },
+  // The club they run events for, as sign-in picks it.
+  memberships: {
+    where: { status: "ACTIVE", club: { isActive: true, deletedAt: null } },
+    orderBy: [{ memberRole: "desc" }, { joinedAt: "asc" }, { id: "asc" }],
+    take: 1,
+    select: { club: { select: { id: true, name: true } } },
+  },
+};
+
+function formatListedUser(user) {
+  return {
+    ...formatAdminUser(user),
+    rollNumber: user.studentProfile?.rollNumber ?? null,
+    club: user.memberships?.[0]?.club ?? null,
+  };
+}
+
 function formatAdminUser(user) {
   return {
     id: user.id,
@@ -47,8 +67,109 @@ export function createAdminUsersService({
     }
   }
 
+  /** Makes the club the one this organizer leads. */
+  async function assignClub(tx, userId, clubId) {
+    const club = await tx.club.findUnique({
+      where: { id: clubId },
+      select: { isActive: true, deletedAt: true },
+    });
+    if (!club || !club.isActive || club.deletedAt !== null) {
+      throw new HttpError(404, "Club not found", "CLUB_NOT_FOUND");
+    }
+    await tx.clubMembership.updateMany({
+      where: { userId, memberRole: "LEAD", clubId: { not: clubId } },
+      data: { memberRole: "MEMBER" },
+    });
+    await tx.clubMembership.upsert({
+      where: { clubId_userId: { clubId, userId } },
+      update: { status: "ACTIVE", memberRole: "LEAD", leftAt: null },
+      create: { clubId, userId, status: "ACTIVE", memberRole: "LEAD" },
+    });
+  }
+
   return {
-    async updateUserRole(targetUserId, role, actor) {
+    /** Every account that is not deleted, by name. Search covers name, email and roll number. */
+    async listUsers({ limit, offset, search = null, role = null }, actor) {
+      requireAdmin(actor);
+      const db = await getDb();
+      const contains = { contains: search, mode: "insensitive" };
+      const where = {
+        deletedAt: null,
+        ...(role ? { role } : {}),
+        ...(search
+          ? {
+              OR: [
+                { name: contains },
+                { email: contains },
+                { studentProfile: { rollNumber: contains } },
+              ],
+            }
+          : {}),
+      };
+      const [total, rows] = await Promise.all([
+        db.user.count({ where }),
+        db.user.findMany({
+          where,
+          orderBy: [{ name: "asc" }, { id: "asc" }],
+          take: limit,
+          skip: offset,
+          select: USER_LIST_SELECT,
+        }),
+      ]);
+      return {
+        items: rows.map(formatListedUser),
+        pagination: { limit, offset, total, hasMore: offset + rows.length < total },
+      };
+    },
+
+    /** One user with their points entries, newest first, for finding one to reverse. */
+    async getUserPoints(targetUserId, { limit, offset }, actor) {
+      requireAdmin(actor);
+      const db = await getDb();
+      const user = await db.user.findUnique({
+        where: { id: targetUserId },
+        select: USER_LIST_SELECT,
+      });
+      if (!user || user.deletedAt !== null) {
+        throw new HttpError(404, "User not found", "USER_NOT_FOUND");
+      }
+      const where = { userId: targetUserId };
+      const [sum, total, rows] = await Promise.all([
+        db.pointsLedger.aggregate({ where, _sum: { amount: true } }),
+        db.pointsLedger.count({ where }),
+        db.pointsLedger.findMany({
+          where,
+          orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+          take: limit,
+          skip: offset,
+          select: {
+            id: true,
+            amount: true,
+            reason: true,
+            note: true,
+            createdAt: true,
+            event: { select: { id: true, title: true } },
+            reversedBy: { select: { id: true } },
+          },
+        }),
+      ]);
+      return {
+        user: formatListedUser(user),
+        totalPoints: sum._sum.amount ?? 0,
+        items: rows.map((row) => ({
+          id: row.id,
+          amount: row.amount,
+          reason: String(row.reason).toLowerCase(),
+          note: row.note ?? null,
+          event: row.event ?? null,
+          createdAt: row.createdAt.toISOString(),
+          reversible: row.reason !== "REVERSAL" && !row.reversedBy,
+        })),
+        pagination: { limit, offset, total, hasMore: offset + rows.length < total },
+      };
+    },
+
+    async updateUserRole(targetUserId, role, actor, { clubId = null } = {}) {
       requireAdmin(actor);
       if (targetUserId === actor.id) {
         throw new HttpError(409, "You cannot change your own role", "SELF_MODIFICATION_FORBIDDEN");
@@ -65,7 +186,9 @@ export function createAdminUsersService({
         if (!target || target.deletedAt !== null) {
           throw new HttpError(404, "User not found", "USER_NOT_FOUND");
         }
-        if (target.role === role) {
+        if (clubId) {
+          await assignClub(tx, targetUserId, clubId);
+        } else if (target.role === role) {
           return target;
         }
 
@@ -133,6 +256,9 @@ export function createAdminUsersService({
 }
 
 const defaultAdminUsersService = createAdminUsersService();
+
+export const listUsers = (...args) => defaultAdminUsersService.listUsers(...args);
+export const getUserPoints = (...args) => defaultAdminUsersService.getUserPoints(...args);
 
 export const updateUserRole = (...args) =>
   defaultAdminUsersService.updateUserRole(...args);

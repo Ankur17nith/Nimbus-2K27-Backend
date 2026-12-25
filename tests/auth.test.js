@@ -143,6 +143,34 @@ function makeAuthDb() {
   return db;
 }
 
+describe("Google sign-in with a student address", () => {
+  it("saves the roll number from the email", async () => {
+    const db = makeAuthDb();
+    const profiles = [];
+    db.studentProfile = {
+      findUnique: async () => null,
+      createMany: async ({ data }) => profiles.push(...data),
+    };
+    const service = createAuthService({
+      getDb: async () => db,
+      getConfig: () => loadAuthConfig({ NODE_ENV: "test", GOOGLE_CLIENT_IDS: "id1" }),
+      verifyGoogleToken: async () => ({
+        ok: true,
+        claims: {
+          googleSub: "g-roll",
+          email: "21bce001@nith.ac.in",
+          emailVerified: true,
+          name: "Asha",
+          pictureUrl: null,
+        },
+      }),
+    });
+    await service.loginWithGoogle({ idToken: "t" });
+    assert.equal(profiles[0].rollNumber, "21BCE001");
+    assert.equal(profiles[0].userId, db._store.users[0].id);
+  });
+});
+
 describe("auth.config", () => {
   it("uses dev fallback when JWT_ACCESS_SECRET is unset outside production", () => {
     const cfg = loadAuthConfig({ NODE_ENV: "development" });
@@ -425,6 +453,35 @@ describe("auth.service: login, refresh rotation, reuse detection, and logout", (
       service.getMe(s2.user.id),
       (err) => err instanceof AuthError && err.code === "USER_INACTIVE"
     );
+  });
+});
+
+describe("dev auth headers", () => {
+  it("work only when NODE_ENV is development or test", () => {
+    const before = { env: process.env.NODE_ENV, allow: process.env.ALLOW_DEV_AUTH_HEADERS };
+    const id = "11111111-1111-4111-8111-111111111111";
+    const allowed = (nodeEnv) => {
+      if (nodeEnv === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = nodeEnv;
+      let passed = false;
+      const res = { status: () => res, json: () => res };
+      createRequireAuth()({ get: (h) => (h === "x-dev-user-id" ? id : undefined) }, res, () => {
+        passed = true;
+      });
+      return passed;
+    };
+    try {
+      process.env.ALLOW_DEV_AUTH_HEADERS = "true";
+      assert.equal(allowed("test"), true);
+      assert.equal(allowed("development"), true);
+      assert.equal(allowed("production"), false);
+      assert.equal(allowed("staging"), false);
+      assert.equal(allowed(undefined), false);
+    } finally {
+      process.env.NODE_ENV = before.env;
+      if (before.allow === undefined) delete process.env.ALLOW_DEV_AUTH_HEADERS;
+      else process.env.ALLOW_DEV_AUTH_HEADERS = before.allow;
+    }
   });
 });
 

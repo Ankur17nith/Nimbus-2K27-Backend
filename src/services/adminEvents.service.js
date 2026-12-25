@@ -24,6 +24,8 @@ function formatAdminEvent(event) {
     pointTier: String(event.pointTier ?? "STANDARD").toLowerCase(),
     status: event.status.toLowerCase(),
     clubId: event.clubId ?? null,
+    club: event.club ? { id: event.club.id, name: event.club.name } : null,
+    attendanceCount: event._count?.attendances ?? 0,
     createdById: event.createdById,
     publishedAt: event.publishedAt ? event.publishedAt.toISOString() : null,
     cancelledAt: event.cancelledAt ? event.cancelledAt.toISOString() : null,
@@ -50,6 +52,8 @@ const ADMIN_EVENT_SELECT = {
   cancelledAt: true,
   createdAt: true,
   updatedAt: true,
+  club: { select: { id: true, name: true } },
+  _count: { select: { attendances: true } },
 };
 
 /**
@@ -95,6 +99,38 @@ export function createAdminEventsService({
 
   // Only the creator or an admin may perform privileged event actions (changing organizers,
   // changing pointTier, or cancelling the event).
+  /**
+   * An organizer works for the clubs they lead; an admin works for every club.
+   * Without a club in the request, an organizer of one club gets that one.
+   */
+  async function resolveClub(db, actor, clubId) {
+    if (String(actor.role).toUpperCase() === "ADMIN") return clubId;
+    const led = await db.clubMembership.findMany({
+      where: {
+        userId: actor.id,
+        status: "ACTIVE",
+        memberRole: "LEAD",
+        club: { isActive: true, deletedAt: null },
+      },
+      select: { clubId: true },
+    });
+    if (led.length === 0) {
+      throw new HttpError(
+        403,
+        "You are not the organizer of any club. Ask the app team to link you to one",
+        "NO_CLUB"
+      );
+    }
+    if (!clubId) {
+      if (led.length === 1) return led[0].clubId;
+      throw new HttpError(400, "'clubId' is required because you organize more than one club");
+    }
+    if (!led.some((m) => m.clubId === clubId)) {
+      throw new HttpError(403, "You can only create events for your own club", "NOT_YOUR_CLUB");
+    }
+    return clubId;
+  }
+
   function requireOwnerOrAdmin(actor, event, message = "Only the event creator or an admin can change organizers") {
     const isAdmin = String(actor.role ?? "").toUpperCase() === "ADMIN";
     if (!isAdmin && event.createdById !== actor.id) {
@@ -151,10 +187,12 @@ export function createAdminEventsService({
           throw new HttpError(404, "Club not found");
         }
       }
+      const clubId = await resolveClub(db, actor, input.clubId);
 
       const created = await db.event.create({
         data: {
           ...input,
+          clubId,
           status: "DRAFT",
           createdById: actor.id,
         },
@@ -254,6 +292,10 @@ export function createAdminEventsService({
         if (!club || !club.isActive || club.deletedAt !== null) {
           throw new HttpError(404, "Club not found");
         }
+      }
+
+      if ("clubId" in updates && updates.clubId !== existing.clubId) {
+        patchData.clubId = await resolveClub(db, actor, updates.clubId);
       }
 
       // Guard on status in the write itself so a cancel that lands between the

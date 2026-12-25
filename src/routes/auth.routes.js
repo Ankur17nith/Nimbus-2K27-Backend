@@ -1,6 +1,6 @@
 import express from "express";
 import { requireAuth } from "../middleware/auth.middleware.js";
-import { createRateLimiter, getClientIp } from "../middleware/rateLimit.middleware.js";
+import { createRateLimiter, getClientIp, readPositiveLimit } from "../middleware/rateLimit.middleware.js";
 import {
   googleLogin,
   login,
@@ -22,14 +22,14 @@ const router = express.Router();
 
 const authRateLimiter = createRateLimiter({
   windowMs: 60_000,
-  max: 120,
+  max: readPositiveLimit(process.env.AUTH_IP_RATE_LIMIT, 120),
   keyGenerator: (req) => `auth:ip:${getClientIp(req)}`,
   message: "Too many authentication requests. Please wait a minute.",
 });
 
 const refreshRateLimiter = createRateLimiter({
   windowMs: 60_000,
-  max: 300,
+  max: readPositiveLimit(process.env.REFRESH_IP_RATE_LIMIT, 300),
   keyGenerator: (req) => `refresh:ip:${getClientIp(req)}`,
   message: "Too many token refresh requests. Please wait a minute.",
 });

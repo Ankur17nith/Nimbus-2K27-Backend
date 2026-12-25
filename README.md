@@ -22,6 +22,7 @@ to point at a migrated database with "test" in its URL. They delete its data.
   anything other than `development` or `test`, the server will not start without them.
 - Set `ADMIN_EMAIL` / `POINTS_ADMIN_EMAIL` before opening sign-up, then run `npm run seed:admin`.
 - Run `npx prisma migrate deploy` before starting the new version.
+- `GET /api/v1/health` answers 503 when the database is unreachable. Use it for health checks.
 - Behind a proxy, set `TRUST_PROXY=true`, or all users share one rate limit.
 - Rate limits and their counters are per process.
 

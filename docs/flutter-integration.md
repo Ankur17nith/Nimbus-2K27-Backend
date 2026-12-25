@@ -16,7 +16,7 @@ All responses follow a consistent JSON envelope:
 
 ## 1. Authentication (Email Sign-In + Token Refresh)
 
-Email sign-in is the active method. Google sign-in stays in the API but answers `503` until the backend sets `GOOGLE_CLIENT_IDS`.
+The app signs in with Google through Firebase Auth: send the Firebase ID token from `user.getIdToken()` to `POST /auth/google` as `{ "idToken": "<firebase_id_token>" }`. It answers `503 GOOGLE_AUTH_NOT_CONFIGURED` until the backend sets `FIREBASE_PROJECT_ID`. (Without it, `GOOGLE_CLIENT_IDS` enables raw Google ID tokens instead.) Email sign-in also works.
 
 1. **Sign up:** `POST /auth/register` with `{ "email", "password" (8-128 chars), "name" }` returns `201` and `{ "verificationRequired": true, "email" }`. There are **no tokens yet**. Show a code screen.
    Then `POST /auth/verify-email` with `{ "email", "password", "code", "name?" }` returns a session. The password and name sent here are the ones saved, so send what the user typed on the sign-up screen. `400 INVALID_CODE` means wrong or expired (60 minutes, 5 guesses). The code is **8 letters and digits**, so use a text keyboard; case does not matter. `POST /auth/resend-verification` `{ "email" }` sends another (at most once a minute, 5 an hour).
@@ -24,15 +24,14 @@ Email sign-in is the active method. Google sign-in stays in the API but answers 
    **Forgot password:** `POST /auth/forgot-password` `{ "email" }`, then `POST /auth/reset-password` `{ "email", "code", "password" }`, then sign in.
    **Device token:** session responses and `reset-password` return `deviceToken`. Store it securely, keep it after logout, and send it as the `x-nimbus-device-token` header on `/auth/login`. It stops strangers' failed attempts from locking the user out. On `429` at login, offer "Reset password".
    **Change password:** `POST /auth/change-password` (signed in) `{ "currentPassword", "newPassword" }` returns a new session; store the new tokens.
-3. Use `user.redirectTo` (`student_home` or `admin_dashboard`) to pick the first screen.
-   (Google via Firebase Auth: set `FIREBASE_PROJECT_ID` on the backend and send the Firebase ID token from `user.getIdToken()` to `POST /auth/google` as `{ "idToken": "<firebase_id_token>" }`. If `FIREBASE_PROJECT_ID` is unset, `GOOGLE_CLIENT_IDS` enables raw Google OAuth ID tokens instead.)
-3. Store `accessToken` (in memory / secure storage) and `refreshToken` (in `flutter_secure_storage`).
-4. Attach `Authorization: Bearer <accessToken>` on authenticated requests.
-5. **Token Refresh:** When any API returns `401` with `code: "ACCESS_TOKEN_EXPIRED"`, call:
+3. Use `user.redirectTo` (`student_home` or `admin_dashboard`) to pick the first screen. Organizers and admins get `admin_dashboard`. `user.club` is `{ "id", "name" }` or `null`; use its `id` as `clubId` when creating an event.
+4. Store `accessToken` (in memory / secure storage) and `refreshToken` (in `flutter_secure_storage`).
+5. Attach `Authorization: Bearer <accessToken>` on authenticated requests.
+6. **Token Refresh:** When any API returns `401` with `code: "ACCESS_TOKEN_EXPIRED"`, call:
    `POST /auth/refresh` with `{ "refreshToken": "<stored_refresh_token>" }`.
    * Save **both** the new `accessToken` and the **new** `refreshToken` (tokens rotate on every refresh; replaying an old refresh token revokes all sessions).
    * If `/auth/refresh` returns `401`, clear local tokens and navigate back to the sign-in screen.
-6. **Logout:** Call `POST /auth/logout` with `{ "refreshToken": "<stored_refresh_token>" }`, then delete local tokens.
+7. **Logout:** Call `POST /auth/logout` with `{ "refreshToken": "<stored_refresh_token>" }`, then delete local tokens.
 
 ---
 
@@ -71,7 +70,8 @@ Send the scanned string and a persistent per-install/device ID:
 ```json
 {
   "payload": "<scanned QR string>",
-  "deviceId": "<persistent-device-id>"
+  "deviceId": "<persistent-device-id>",
+  "eventId": "<event the student opened, optional>"
 }
 ```
 *(You can also pass `x-device-id` as an HTTP header.)*
@@ -84,6 +84,7 @@ The device ID is **required** (4-128 characters). Without it the scan returns `4
 |---|---|---|
 | `201` | — | Show success ("Attendance marked! +`pointsAwarded` pts"). Refresh profile/leaderboard. |
 | `410` | `QR_CODE_EXPIRED` | Keep camera open and prompt "Code just rotated — scan the current QR on screen". |
+| `409` | `WRONG_EVENT` | Show error ("This QR code belongs to a different event"). Nothing is marked. |
 | `409` | `ALREADY_MARKED` | Show confirmation ("You already marked attendance for this event"). |
 | `409` | `DEVICE_ALREADY_USED` | Show error ("Another account already marked attendance from this device"). |
 | `410` | `QR_SESSION_REVOKED` / `QR_SESSION_EXPIRED` | Close scanner ("Attendance session has ended"). |
@@ -105,6 +106,9 @@ The device ID is **required** (4-128 characters). Without it the scan returns `4
   * Set full/partial order: `PUT /leaderboards/clubs/order` (`{ "orderedClubIds": ["..."], "note?" }`; `/clubs/tie-order` also aliases this).
   * Remove club: `DELETE /leaderboards/clubs/:clubId`.
   * Audit history (no points): `GET /leaderboards/clubs/audit?limit=20&offset=0`.
+* **Winners (organizer or admin):** `GET /points/events/:eventId/results` returns the current `winners[]`. `POST` declares them once the event has ended, `PUT` replaces them.
+* **Users (admin):** `GET /admin/users?search=&role=&limit=&offset=`, `GET /admin/users/:userId/points`, `PATCH /admin/users/:userId/role` (`{ "role", "clubId"? }`, where `clubId` is the club an organizer runs events for), `PATCH /admin/users/:userId/status` (`{ "isActive" }`).
+* **Reverse points (admin):** `POST /points/:entryId/reverse` for an entry with `reversible: true`.
 * **My Points History (Student):** `GET /points/me?limit=20&offset=0`.
 * **Students Leaderboard (signed in):** `GET /leaderboards/students?limit=20&offset=0`
   * Returns `items[]` with `rank`, `userId`, `name`, `pictureUrl`, `totalPoints`, `attendancePoints`, `winnerPoints`.
@@ -114,10 +118,14 @@ The device ID is **required** (4-128 characters). Without it the scan returns `4
 
 ## 6. Tab 3 — Profile
 
-* `GET /profile/me` — returns identity, `studentProfile`, `isProfileComplete`, `memberships`, `totalPoints`, and `attendance` history.
+* `GET /profile/me` — returns identity, `studentProfile`, `isProfileComplete`, `memberships`, `totalPoints`, `attendedCount`, and `attendance` history.
 * `PATCH /profile/me` — updates `rollNumber`, `department`, `yearOfStudy`.
 
 ## Profile: verified roll numbers
+
+A student who signs in with a college address such as `21bce001@nith.ac.in` gets the roll number `21BCE001` from it, already `VERIFIED`. Other addresses leave it empty.
+
+`department` and `yearOfStudy` come from the roll number when nobody has entered them. In `25BCS024`, `25` is the year of enrollment, `B` is bachelor's (`D` is dual degree) and `CS` is the branch. The year moves up every July and is `null` once the programme is over.
 
 When `studentProfile.verificationStatus` is `VERIFIED`, show the roll number as read-only. `PATCH /profile/me` with a different roll number returns `409` and saves nothing, including other fields in the same request.
 
@@ -129,3 +137,6 @@ When `studentProfile.verificationStatus` is `VERIFIED`, show the roll number as 
 * **Submit feedback:** `POST /events/:eventId/feedback` with `{ "rating": 1..10, "options"?: [...], "comment"?: "<=500 chars" }` returns `201` with `{ "id", "eventId", "submittedAt" }`. Errors always include `code` (`INVALID_FEEDBACK`, `NOT_ATTENDED`, `EVENT_NOT_FOUND`, `EVENT_NOT_ENDED`, `EVENT_CANCELLED`, `FEEDBACK_ALREADY_SUBMITTED`, `RATE_LIMITED`).
 * **Export CSV (organizer / admin):** `GET /events/:eventId/attendance/export` returns `text/csv` with columns `name,email,roll_number,department,year_of_study,marked_at,points,rating,feedback_options,comment` (`marked_at` in IST, `feedback_options` joined with `;`, formulas escaped with `'`).
 * **END EVENT:** Updating `endTime` to the current time on an ongoing published event via `PATCH /events/:id` is allowed (5-minute tolerance for clock/network latency) and revokes live QR sessions.
+* **Clubs:** an organizer creates events only for a club they lead (`403 NOT_YOUR_CLUB`), an admin for any club. An organizer with no club gets `403 NO_CLUB`; the app team links them on the user's page. Without `clubId`, an organizer of one club gets that club.
+* **Managed events:** each item of `GET /events/manage` has `attendanceCount` and `club`.
+* **Results:** `POST` and `PUT /points/events/:eventId/results` answer `409 EVENT_NOT_ENDED` until the event has ended, and `409 WINNER_NOT_CHECKED_IN` when a winner did not check in. The message names them.

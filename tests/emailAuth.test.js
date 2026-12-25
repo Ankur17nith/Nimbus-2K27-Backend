@@ -264,6 +264,18 @@ describe("auth.service: email register + login", () => {
     assert.equal(db._users.length, 0);
   });
 
+  it("an ORGANIZER can use loginAs=admin and gets the club they lead", async () => {
+    const db = makeDb();
+    const sent = [];
+    const service = makeService(db, CONFIG, sent);
+    await signUp(service, sent, { email: "org@b.co", password: "longenough1", name: "O" });
+    db._users[0].role = "ORGANIZER";
+    db._users[0].memberships = [{ club: { id: "club-1", name: "Robotics Club" } }];
+    const out = await service.loginWithEmail({ email: "org@b.co", password: "longenough1", loginAs: "admin" });
+    assert.equal(out.user.redirectTo, "admin_dashboard");
+    assert.deepEqual(out.user.club, { id: "club-1", name: "Robotics Club" });
+  });
+
   it("admin login: an ADMIN with a password can use loginAs=admin; a student cannot", async () => {
     const db = makeDb();
     const sent = [];

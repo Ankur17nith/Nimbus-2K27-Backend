@@ -651,6 +651,21 @@ describe("qrScan.service: rules and error cases", () => {
     await rejectsWith(scanner.scan({ payload: code.payload, userId: "" }), "UNAUTHENTICATED");
   });
 
+  it("returns WRONG_EVENT, and marks nothing, when the code is for another event", async () => {
+    const { qr, scanner, db } = setup();
+    const { code } = await qr.startSession(EVENT_ID, organizer);
+    const other = "99999999-9999-4999-8999-999999999999";
+
+    await rejectsWith(
+      scanner.scan({ payload: code.payload, userId: STUDENT_ID, eventId: other }),
+      "WRONG_EVENT"
+    );
+    assert.equal(db._store.attendances.length, 0);
+
+    await scanner.scan({ payload: code.payload, userId: STUDENT_ID, eventId: EVENT_ID });
+    assert.equal(db._store.attendances.length, 1);
+  });
+
   it("returns ALREADY_MARKED on a repeat scan and keeps a single row", async () => {
     const { qr, scanner, db } = setup();
     const { code } = await qr.startSession(EVENT_ID, organizer);
@@ -778,14 +793,16 @@ describe("qrError / validators", () => {
     assert.deepEqual(validateScanBody({ payload: "  abc  " }), {
       payload: "abc",
       deviceId: null,
+      eventId: null,
     });
     assert.deepEqual(
       validateScanBody({ payload: "abc", deviceId: "  dev-1234  " }),
-      { payload: "abc", deviceId: "dev-1234" }
+      { payload: "abc", deviceId: "dev-1234", eventId: null }
     );
     assert.deepEqual(validateScanBody({ payload: "abc" }, "hdr-device-99"), {
       payload: "abc",
       deviceId: "hdr-device-99",
+      eventId: null,
     });
     for (const bad of [undefined, null, {}, { payload: "" }, { payload: "   " }, { payload: 5 }, { payload: "x".repeat(201) }]) {
       assert.throws(() => validateScanBody(bad), (e) => e instanceof HttpError && e.statusCode === 400);
@@ -802,6 +819,7 @@ describe("qrError / validators", () => {
     assert.deepEqual(validateScanBody({ payload: "abc", userId: OUTSIDER_ID }), {
       payload: "abc",
       deviceId: null,
+      eventId: null,
     });
   });
 

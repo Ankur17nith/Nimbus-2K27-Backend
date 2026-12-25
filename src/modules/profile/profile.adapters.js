@@ -22,6 +22,17 @@ export async function getTotalPointsForUser(userId, client = prisma) {
 }
 
 /**
+ * Return how many events the user has attended in total (the history is paged).
+ *
+ * @param {string} userId - Authenticated user UUID (from req.user.id)
+ * @param {import("../../generated/prisma/client.js").PrismaClient} [client]
+ * @returns {Promise<number>}
+ */
+export async function getAttendedCountForUser(userId, client = prisma) {
+    return client.attendance.count({ where: { userId } });
+}
+
+/**
  * Return the signed-in user's recent attendance history joined with event info.
  * Ordered newest first (markedAt desc, id desc) with keyset cursor pagination.
  *
