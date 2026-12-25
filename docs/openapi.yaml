@@ -305,7 +305,7 @@ paths:
   /auth/google:
     post:
       tags: [Auth]
-      summary: Sign in with Google ID token (disabled until GOOGLE_CLIENT_IDS is set)
+      summary: Sign in with Google ID token (off until FIREBASE_PROJECT_ID or GOOGLE_CLIENT_IDS is set)
       requestBody:
         required: true
         content:
