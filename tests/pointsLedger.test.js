@@ -467,10 +467,10 @@ describe("points.service: event results, team awards, revisions, and reversals",
   });
 });
 
-describe("points.service: results wait for the event to start", () => {
-  it("rejects declare and revise before the start time, and allows them from it", async () => {
+describe("points.service: results wait for the event to end", () => {
+  it("rejects declare and revise before the end time, and allows them from it", async () => {
     const db = makePointsDb();
-    db._store.events.get(EVENT_ID).startTime = new Date(T0);
+    db._store.events.get(EVENT_ID).endTime = new Date(T0);
     let clock = T0 - 1;
     const service = createPointsService({ getDb: async () => db, now: () => new Date(clock) });
     const admin = { id: ADMIN_ID, role: "ADMIN" };

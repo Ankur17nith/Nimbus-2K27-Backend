@@ -268,7 +268,7 @@ export function createPointsService({ getDb = defaultGetDb, now = () => new Date
         id: true,
         title: true,
         status: true,
-        startTime: true,
+        endTime: true,
         pointTier: true,
         createdById: true,
         organizers: {
@@ -294,8 +294,9 @@ export function createPointsService({ getDb = defaultGetDb, now = () => new Date
       );
     }
 
-    if (event.startTime > now()) {
-      throw new HttpError(409, "Cannot declare results before the event has started");
+    // Point system, section 5: results are declared after the event concludes.
+    if (event.endTime > now()) {
+      throw new HttpError(409, "Cannot declare results before the event has ended", "EVENT_NOT_ENDED");
     }
 
     const allUserIds = winners.flatMap((w) => w.userIds);
