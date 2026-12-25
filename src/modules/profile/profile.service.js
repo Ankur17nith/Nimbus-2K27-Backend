@@ -1,6 +1,7 @@
 import { prisma } from "../../lib/prisma.js";
 import {
     getAttendanceHistoryForUser,
+    getAttendedCountForUser,
     getTotalPointsForUser,
 } from "./profile.adapters.js";
 import { AppError } from "./profile.validation.js";
@@ -127,9 +128,10 @@ async function queryVisibleMemberships(userId, client = prisma) {
 export async function getMyProfile(userId, { limit, cursor } = {}) {
     const user = await getActiveUserOrThrow(userId);
 
-    const [memberships, totalPoints, attendance] = await Promise.all([
+    const [memberships, totalPoints, attendedCount, attendance] = await Promise.all([
         queryVisibleMemberships(userId),
         getTotalPointsForUser(userId),
+        getAttendedCountForUser(userId),
         getAttendanceHistoryForUser(userId, { limit, cursor }),
     ]);
 
@@ -137,6 +139,7 @@ export async function getMyProfile(userId, { limit, cursor } = {}) {
         ...formatProfile(user),
         memberships,
         totalPoints,
+        attendedCount,
         attendance,
     };
 }
