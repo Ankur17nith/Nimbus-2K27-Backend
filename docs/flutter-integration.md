@@ -106,6 +106,9 @@ The device ID is **required** (4-128 characters). Without it the scan returns `4
   * Set full/partial order: `PUT /leaderboards/clubs/order` (`{ "orderedClubIds": ["..."], "note?" }`; `/clubs/tie-order` also aliases this).
   * Remove club: `DELETE /leaderboards/clubs/:clubId`.
   * Audit history (no points): `GET /leaderboards/clubs/audit?limit=20&offset=0`.
+* **Winners (organizer or admin):** `GET /points/events/:eventId/results` returns the current `winners[]`. `POST` declares them once the event has ended, `PUT` replaces them.
+* **Users (admin):** `GET /admin/users?search=&role=&limit=&offset=`, `GET /admin/users/:userId/points`, `PATCH /admin/users/:userId/role` (`{ "role", "clubId"? }`, where `clubId` is the club an organizer runs events for), `PATCH /admin/users/:userId/status` (`{ "isActive" }`).
+* **Reverse points (admin):** `POST /points/:entryId/reverse` for an entry with `reversible: true`.
 * **My Points History (Student):** `GET /points/me?limit=20&offset=0`.
 * **Students Leaderboard (signed in):** `GET /leaderboards/students?limit=20&offset=0`
   * Returns `items[]` with `rank`, `userId`, `name`, `pictureUrl`, `totalPoints`, `attendancePoints`, `winnerPoints`.

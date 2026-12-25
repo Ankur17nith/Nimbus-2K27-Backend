@@ -954,6 +954,23 @@ paths:
           description: User points balance and history
 
   /points/events/{eventId}/results:
+    get:
+      tags: [Points]
+      summary: Current winners and their bonus; empty before results are declared (ADMIN / ORGANIZER)
+      security:
+        - BearerAuth: []
+      parameters:
+        - in: path
+          name: eventId
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: "{ eventId, tier, winners: [{ userId, name, amount, note }] }"
+        "403":
+          description: Not an event this organizer manages
     post:
       tags: [Points]
       summary: Declare event results (ADMIN / ORGANIZER; 409 EVENT_NOT_ENDED before the event ends)
@@ -1216,6 +1233,77 @@ paths:
         "200":
           description: Ranked student entries plus caller summary (me)
 
+  /admin/users:
+    get:
+      tags: [Admin Users]
+      summary: List and search users (ADMIN)
+      security:
+        - BearerAuth: []
+      parameters:
+        - in: query
+          name: search
+          description: Part of a name, email or roll number
+          schema:
+            type: string
+            maxLength: 100
+        - in: query
+          name: role
+          schema:
+            type: string
+            enum: [STUDENT, ORGANIZER, ADMIN]
+        - in: query
+          name: limit
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+        - in: query
+          name: offset
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        "200":
+          description: "{ items: [{ id, name, email, role, isActive, rollNumber, club }], pagination }"
+        "403":
+          description: FORBIDDEN
+
+  /admin/users/{userId}/points:
+    get:
+      tags: [Admin Users]
+      summary: A user and their points entries, newest first (ADMIN)
+      security:
+        - BearerAuth: []
+      parameters:
+        - in: path
+          name: userId
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - in: query
+          name: limit
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+        - in: query
+          name: offset
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        "200":
+          description: "{ user, totalPoints, items: [{ id, amount, reason, note, event, createdAt, reversible }], pagination }"
+        "403":
+          description: FORBIDDEN
+        "404":
+          description: USER_NOT_FOUND
+
   /admin/users/{userId}/role:
     patch:
       tags: [Admin Users]
@@ -1240,13 +1328,17 @@ paths:
                 role:
                   type: string
                   enum: [STUDENT, ORGANIZER, ADMIN]
+                clubId:
+                  type: string
+                  format: uuid
+                  description: Only with ORGANIZER. The club they run events for.
       responses:
         "200":
           description: Updated user
         "403":
           description: FORBIDDEN
         "404":
-          description: USER_NOT_FOUND
+          description: USER_NOT_FOUND or CLUB_NOT_FOUND
         "409":
           description: SELF_MODIFICATION_FORBIDDEN
 
