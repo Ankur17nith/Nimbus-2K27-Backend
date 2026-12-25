@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 
 import { HttpError } from "../src/utils/httpError.js";
 import {
+  validateListUsersQuery,
   validateUpdateUserRoleBody,
   validateUpdateUserStatusBody,
 } from "../src/validators/adminUsers.validator.js";
@@ -55,7 +56,7 @@ function makeDb() {
 
 describe("adminUsers", () => {
   it("validates role and status bodies", () => {
-    assert.deepEqual(validateUpdateUserRoleBody({ role: "organizer" }), { role: "ORGANIZER" });
+    assert.deepEqual(validateUpdateUserRoleBody({ role: "organizer" }), { role: "ORGANIZER", clubId: null });
     assert.throws(() => validateUpdateUserRoleBody({ role: "ROOT" }), HttpError);
     assert.deepEqual(validateUpdateUserStatusBody({ isActive: false }), { isActive: false });
     assert.throws(() => validateUpdateUserStatusBody({ isActive: "false" }), HttpError);
@@ -124,5 +125,85 @@ describe("adminUsers", () => {
     );
     assert.equal(res.statusCode, 200);
     assert.equal(res.body.data.user.role, "STUDENT");
+  });
+
+  it("validates the user list query and the organizer's club", () => {
+    const club = "44444444-4444-4444-8444-444444444444";
+    assert.deepEqual(validateListUsersQuery({ search: " asha ", role: "organizer", limit: "5" }), {
+      limit: 5, offset: 0, search: "asha", role: "ORGANIZER",
+    });
+    assert.throws(() => validateListUsersQuery({ role: "root" }), HttpError);
+    assert.equal(validateUpdateUserRoleBody({ role: "ORGANIZER", clubId: club }).clubId, club);
+    assert.throws(() => validateUpdateUserRoleBody({ role: "ORGANIZER", clubId: "x" }), HttpError);
+    assert.throws(() => validateUpdateUserRoleBody({ role: "STUDENT", clubId: club }), HttpError);
+  });
+
+  it("links an organizer to a club and signs them out to pick it up", async () => {
+    const db = makeDb();
+    const calls = [];
+    const clubs = { robo: { isActive: true, deletedAt: null }, gone: { isActive: false, deletedAt: NOW } };
+    db.club = { findUnique: async ({ where }) => clubs[where.id] ?? null };
+    db.clubMembership = {
+      updateMany: async (args) => calls.push(["demote", args.where.clubId.not]),
+      upsert: async (args) => calls.push(["lead", args.create.clubId, args.update.memberRole]),
+    };
+    const service = createAdminUsersService({ getDb: async () => db, now: () => NOW });
+    const admin = { id: ADMIN_ID, role: "ADMIN" };
+
+    await service.updateUserRole(USER_ID, "ORGANIZER", admin, { clubId: "robo" });
+    assert.deepEqual(calls, [["demote", "robo"], ["lead", "robo", "LEAD"]]);
+    assert.equal(db._users.get(USER_ID).role, "ORGANIZER");
+
+    // The same role with a club still changes the club and ends the old session.
+    await service.updateUserRole(USER_ID, "ORGANIZER", admin, { clubId: "robo" });
+    assert.equal(db._users.get(USER_ID).tokenVersion, 4);
+
+    await assert.rejects(
+      service.updateUserRole(USER_ID, "ORGANIZER", admin, { clubId: "gone" }),
+      (e) => e.statusCode === 404 && e.code === "CLUB_NOT_FOUND"
+    );
+  });
+
+  it("lists users and their points for admins only", async () => {
+    const service = createAdminUsersService({
+      getDb: async () => ({
+        user: {
+          count: async () => 3,
+          findMany: async ({ where }) => {
+            assert.equal(where.role, "STUDENT");
+            assert.equal(where.OR.length, 3);
+            return [{ id: USER_ID, name: "Stu", role: "STUDENT", isActive: true, studentProfile: { rollNumber: "24B1" }, memberships: [] }];
+          },
+          findUnique: async ({ where }) =>
+            where.id === USER_ID ? { id: USER_ID, name: "Stu", deletedAt: null } : null,
+        },
+        pointsLedger: {
+          aggregate: async () => ({ _sum: { amount: 15 } }),
+          count: async () => 3,
+          findMany: async () => [
+            { id: "c", amount: -60, reason: "REVERSAL", createdAt: NOW, reversedBy: null },
+            { id: "b", amount: 60, reason: "WINNER_BONUS", createdAt: NOW, reversedBy: { id: "c" } },
+            { id: "a", amount: 15, reason: "ATTENDANCE", createdAt: NOW, reversedBy: null },
+          ],
+        },
+      }),
+    });
+    const admin = { id: ADMIN_ID, role: "ADMIN" };
+    const page = { limit: 20, offset: 0 };
+
+    const list = await service.listUsers({ ...page, search: "stu", role: "STUDENT" }, admin);
+    assert.equal(list.items[0].rollNumber, "24B1");
+    assert.equal(list.items[0].club, null);
+    assert.equal(list.pagination.hasMore, true);
+
+    const points = await service.getUserPoints(USER_ID, page, admin);
+    assert.equal(points.totalPoints, 15);
+    // A reversal, and an entry already reversed, cannot be reversed again.
+    assert.deepEqual(points.items.map((i) => i.reversible), [false, false, true]);
+
+    const organizer = { id: USER_ID, role: "ORGANIZER" };
+    await assert.rejects(service.listUsers(page, organizer), (e) => e.statusCode === 403);
+    await assert.rejects(service.getUserPoints(USER_ID, page, organizer), (e) => e.statusCode === 403);
+    await assert.rejects(service.getUserPoints(MISSING_ID, page, admin), (e) => e.statusCode === 404);
   });
 });
