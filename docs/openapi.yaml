@@ -358,7 +358,7 @@ paths:
   /auth/logout-all:
     post:
       tags: [Auth]
-      summary: Revoke all refresh tokens for current user
+      summary: Sign out everywhere (revokes all refresh and access tokens)
       security:
         - BearerAuth: []
       responses:

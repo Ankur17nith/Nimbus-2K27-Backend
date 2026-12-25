@@ -353,7 +353,7 @@ export function createPointsService({ getDb = defaultGetDb, now = () => new Date
         winners: input.winners,
       });
 
-      const entries = await db.$transaction(async (tx) => {
+      const declare = async (tx) => {
         await lockEvent(tx, event.id);
         const existingBonuses = await tx.pointsLedger.findMany({
           where: { eventId, reason: "WINNER_BONUS", reversedBy: null },
@@ -385,7 +385,7 @@ export function createPointsService({ getDb = defaultGetDb, now = () => new Date
                 eventId: event.id,
                 awardedById: actor.id,
                 ...(input.idempotencyKey
-                  ? { idempotencyKey: `${input.idempotencyKey}:${userId}` }
+                  ? { idempotencyKey: `${input.idempotencyKey}:${event.id}:${userId}` }
                   : {}),
               },
               select: LEDGER_ENTRY_SELECT,
@@ -394,7 +394,18 @@ export function createPointsService({ getDb = defaultGetDb, now = () => new Date
           }
         }
         return created;
-      });
+      };
+
+      let entries;
+      try {
+        entries = await db.$transaction(declare);
+      } catch (err) {
+        // Keys stay used after a reversal, because ledger rows are never removed.
+        if (err?.code === "P2002") {
+          throw new HttpError(409, "This idempotencyKey has already been used for this event");
+        }
+        throw err;
+      }
 
       return {
         eventId: event.id,

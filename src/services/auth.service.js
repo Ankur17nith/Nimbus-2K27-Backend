@@ -847,9 +847,16 @@ export function createAuthService({
       const db = await getDb();
       const currentTime = now();
 
-      const res = await db.refreshToken.updateMany({
-        where: { userId, revokedAt: null },
-        data: { revokedAt: currentTime },
+      const res = await db.$transaction(async (tx) => {
+        // Raising the version rejects every access token already issued.
+        await tx.user.update({
+          where: { id: userId },
+          data: { tokenVersion: { increment: 1 } },
+        });
+        return tx.refreshToken.updateMany({
+          where: { userId, revokedAt: null },
+          data: { revokedAt: currentTime },
+        });
       });
 
       return { loggedOut: true, revokedSessions: res.count };

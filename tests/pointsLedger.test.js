@@ -488,3 +488,32 @@ describe("points.service: results wait for the event to start", () => {
     assert.equal((await service.declareEventResults(EVENT_ID, body, admin)).awardsCount, 1);
   });
 });
+
+describe("points.service: idempotency keys", () => {
+  const admin = { id: ADMIN_ID, role: "ADMIN" };
+  const body = () =>
+    validateDeclareResultsBody({
+      mode: "SOLO",
+      winners: [{ userId: STUDENT_1 }],
+      idempotencyKey: "abc",
+    });
+
+  it("scopes the stored key to the event and the winner", async () => {
+    const db = makePointsDb();
+    const service = createPointsService({ getDb: async () => db });
+    await service.declareEventResults(EVENT_ID, body(), admin);
+    assert.equal(db._store.ledger[0].idempotencyKey, `abc:${EVENT_ID}:${STUDENT_1}`);
+  });
+
+  it("answers 409, not 500, when the key was already used", async () => {
+    const db = makePointsDb();
+    db.pointsLedger.create = async () => {
+      throw Object.assign(new Error("Unique constraint failed"), { code: "P2002" });
+    };
+    const service = createPointsService({ getDb: async () => db });
+    await assert.rejects(
+      service.declareEventResults(EVENT_ID, body(), admin),
+      (e) => e instanceof HttpError && e.statusCode === 409
+    );
+  });
+});

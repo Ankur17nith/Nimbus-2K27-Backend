@@ -680,3 +680,42 @@ describe("auth.validator & auth.controller", () => {
     assert.equal(res.body.data.input.userAgent, "Dart/3.0");
   });
 });
+
+describe("auth.middleware: the database decides whether a token still counts", () => {
+  const USER_ID = "11111111-1111-4111-8111-111111111111";
+
+  async function run(account) {
+    const { createRequireAuth } = await import("../src/middleware/auth.middleware.js");
+    const { signAccessToken } = await import("../src/utils/jwt.js");
+    const config = loadAuthConfig({ JWT_ACCESS_SECRET: "y".repeat(40) });
+    const signed = signAccessToken({
+      sub: USER_ID,
+      role: "ADMIN",
+      tokenVersion: 0,
+      secret: config.accessSecret,
+      issuer: config.issuer,
+      expiresInSeconds: 900,
+    });
+    const token = typeof signed === "string" ? signed : signed.token;
+    const requireAuth = createRequireAuth({
+      getConfig: () => config,
+      findUser: async () => account,
+    });
+    const req = { get: (h) => (h.toLowerCase() === "authorization" ? `Bearer ${token}` : null) };
+    const out = { status: 200, req };
+    const res = { status(c) { out.status = c; return this; }, json() { return this; } };
+    await requireAuth(req, res, () => {});
+    return out;
+  }
+
+  const account = { isActive: true, deletedAt: null, tokenVersion: 0, role: "ADMIN" };
+
+  it("uses the current role, so a demotion applies at once", async () => {
+    const out = await run({ ...account, role: "STUDENT" });
+    assert.equal(out.req.user.role, "STUDENT");
+  });
+
+  it("rejects a token issued before the version was raised", async () => {
+    assert.equal((await run({ ...account, tokenVersion: 1 })).status, 401);
+  });
+});
