@@ -547,6 +547,7 @@ describe("auth routes", () => {
     const src = await readFile(new URL("../src/routes/auth.routes.js", import.meta.url), "utf8");
     assert.match(src, /router\.post\("\/register", authRateLimiter, register\)/);
     assert.match(src, /router\.post\("\/login", authRateLimiter, emailLoginRateLimiter, login\)/);
+    assert.match(src, /router\.post\("\/refresh", refreshRateLimiter, refresh\)/);
     assert.match(src, /router\.post\("\/google"/);
   });
 });

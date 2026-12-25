@@ -22,9 +22,16 @@ const router = express.Router();
 
 const authRateLimiter = createRateLimiter({
   windowMs: 60_000,
-  max: 30,
+  max: 120,
   keyGenerator: (req) => `auth:ip:${getClientIp(req)}`,
   message: "Too many authentication requests. Please wait a minute.",
+});
+
+const refreshRateLimiter = createRateLimiter({
+  windowMs: 60_000,
+  max: 300,
+  keyGenerator: (req) => `refresh:ip:${getClientIp(req)}`,
+  message: "Too many token refresh requests. Please wait a minute.",
 });
 
 // Brute-force guards, on top of the per-IP limit above. Only failures count.
@@ -87,7 +94,7 @@ router.post("/forgot-password", authRateLimiter, forgotPassword);
 router.post("/reset-password", authRateLimiter, codeRateLimiter, resetPassword);
 router.post("/change-password", authRateLimiter, requireAuth, changePassword);
 router.post("/google", authRateLimiter, googleLogin);
-router.post("/refresh", authRateLimiter, refresh);
+router.post("/refresh", refreshRateLimiter, refresh);
 router.post("/logout", logout);
 router.post("/logout-all", requireAuth, logoutAll);
 router.get("/me", requireAuth, me);

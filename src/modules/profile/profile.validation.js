@@ -102,7 +102,7 @@ export function validateUpdateProfileBody(body) {
                 });
                 continue;
             }
-            sanitized.rollNumber = trimmed;
+            sanitized.rollNumber = trimmed.toUpperCase();
         }
 
         if (key === "department") {

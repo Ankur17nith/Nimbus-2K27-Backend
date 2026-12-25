@@ -154,7 +154,10 @@ export async function updateMyProfile(userId, data) {
                     where: { userId },
                     select: { rollNumber: true, verificationStatus: true },
                 });
-                if (current?.verificationStatus === "VERIFIED" && data.rollNumber !== current.rollNumber) {
+                if (
+                    current?.verificationStatus === "VERIFIED" &&
+                    data.rollNumber.toUpperCase() !== (current.rollNumber?.toUpperCase() ?? null)
+                ) {
                     throw new AppError(409, "Roll number cannot be changed after verification", [
                         {
                             field: "rollNumber",

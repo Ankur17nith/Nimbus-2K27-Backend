@@ -389,6 +389,14 @@ describe("Member 4 — Profile & Club Memberships API", () => {
             expect(res.status).toBe(409);
             expect(res.body.success).toBe(false);
             expect(res.body.errors?.[0]?.field).toBe("rollNumber");
+
+            const lowerRes = await request(app)
+                .patch("/api/v1/profile/me")
+                .set("x-dev-user-id", userB.id)
+                .send({ rollNumber: "24bcs099" });
+
+            expect(lowerRes.status).toBe(409);
+            expect(lowerRes.body.errors?.[0]?.field).toBe("rollNumber");
         });
 
         it("rejects empty body, invalid values, and unknown fields with 400", async () => {

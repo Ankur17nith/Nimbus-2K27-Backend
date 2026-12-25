@@ -15,6 +15,9 @@ import {
   validateLeaderboardQuery,
 } from "../src/services/leaderboard.service.js";
 import { createLeaderboardController } from "../src/controllers/leaderboard.controller.js";
+import { validateMoveClubBody } from "../src/validators/leaderboard.validator.js";
+import { validateAttendanceListQuery } from "../src/validators/qr.validator.js";
+import { validatePointsHistoryQuery } from "../src/validators/points.validator.js";
 import { HttpError } from "../src/utils/httpError.js";
 
 const SECRET = "test-secret-test-secret-test-secret-1234";
@@ -840,6 +843,10 @@ describe("leaderboard.service & controller (clubs have no points)", () => {
   it("validates query params and controller responses", async () => {
     assert.throws(() => validateLeaderboardQuery({ limit: "0" }), HttpError);
     assert.throws(() => validateLeaderboardQuery({ offset: "-1" }), HttpError);
+    assert.throws(() => validateLeaderboardQuery({ offset: "1e30" }), HttpError);
+    assert.throws(() => validateAttendanceListQuery({ offset: "1e30" }), HttpError);
+    assert.throws(() => validatePointsHistoryQuery({ offset: "1e30" }), HttpError);
+    assert.throws(() => validateMoveClubBody({ position: 1e30 }), HttpError);
 
     const controller = createLeaderboardController({
       async getClubsLeaderboard(opts) {

@@ -1,5 +1,5 @@
 import { HttpError } from "../utils/httpError.js";
-import { isValidUuid } from "./events.validator.js";
+import { isValidUuid, parseIsoTimestampWithTimezone } from "./events.validator.js";
 
 const MAX_TITLE_LENGTH = 150;
 const MAX_TYPE_LENGTH = 60;
@@ -54,11 +54,11 @@ function parseIsoDate(value, field, { required = false, nullable = false } = {})
       `Invalid request: '${field}' must be an ISO-8601 timestamp`
     );
   }
-  const date = new Date(value.trim());
-  if (Number.isNaN(date.getTime())) {
+  const date = parseIsoTimestampWithTimezone(value);
+  if (!date) {
     throw new HttpError(
       400,
-      `Invalid request: '${field}' must be a valid ISO-8601 timestamp`
+      `Invalid request: '${field}' must be a valid ISO-8601 timestamp with timezone (e.g. Z or +05:30)`
     );
   }
   return date;
@@ -122,14 +122,12 @@ export function validateCreateEventBody(body) {
   if (endTime <= startTime) {
     throw new HttpError(400, "'endTime' must be after 'startTime'");
   }
-  if (
-    attendanceOpensAt &&
-    attendanceClosesAt &&
-    attendanceClosesAt < attendanceOpensAt
-  ) {
+  const effectiveOpens = attendanceOpensAt ?? startTime;
+  const effectiveCloses = attendanceClosesAt ?? endTime;
+  if (effectiveCloses <= effectiveOpens) {
     throw new HttpError(
       400,
-      "'attendanceClosesAt' must be on or after 'attendanceOpensAt'"
+      "'attendanceClosesAt' must be after 'attendanceOpensAt' (defaults: 'startTime' to 'endTime')"
     );
   }
 

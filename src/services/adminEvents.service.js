@@ -188,19 +188,24 @@ export function createAdminEventsService({
       }
 
       const effectiveOpens =
-        "attendanceOpensAt" in updates
+        ("attendanceOpensAt" in updates
           ? updates.attendanceOpensAt
-          : existing.attendanceOpensAt;
+          : existing.attendanceOpensAt) ?? effectiveStart;
       const effectiveCloses =
-        "attendanceClosesAt" in updates
+        ("attendanceClosesAt" in updates
           ? updates.attendanceClosesAt
-          : existing.attendanceClosesAt;
+          : existing.attendanceClosesAt) ?? effectiveEnd;
 
-      if (effectiveOpens && effectiveCloses && effectiveCloses < effectiveOpens) {
+      if (effectiveCloses <= effectiveOpens) {
         throw new HttpError(
           400,
-          "'attendanceClosesAt' must be on or after 'attendanceOpensAt'"
+          "'attendanceClosesAt' must be after 'attendanceOpensAt' (defaults: 'startTime' to 'endTime')"
         );
+      }
+
+      const currentTime = now();
+      if (existing.status === "PUBLISHED" && "endTime" in updates && effectiveEnd <= currentTime) {
+        throw new HttpError(409, "Cannot move a published event into the past");
       }
 
       if (updates.clubId) {
@@ -216,7 +221,6 @@ export function createAdminEventsService({
       // Guard on status in the write itself so a cancel that lands between the
       // read above and this write cannot be silently edited over.
       const windowChanged = "endTime" in updates || "attendanceClosesAt" in updates;
-      const currentTime = now();
 
       await db.$transaction(async (tx) => {
         const result = await tx.event.updateMany({

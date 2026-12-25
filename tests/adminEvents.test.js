@@ -174,6 +174,75 @@ describe("adminEvents.validator", () => {
     assert.deepEqual(validateAssignOrganizerBody({ userId: ASSIGNED_ID }), {
       userId: ASSIGNED_ID,
     });
+
+    // Requires explicit timezone offset (Z or +/-HH:MM) and valid bounded year
+    assert.throws(
+      () =>
+        validateCreateEventBody({
+          title: "No TZ",
+          startTime: "2026-12-21T10:00:00",
+          endTime: "2026-12-21T12:00:00Z",
+        }),
+      HttpError
+    );
+    assert.throws(
+      () =>
+        validateCreateEventBody({
+          title: "Huge Year",
+          startTime: "200000-01-01T10:00:00Z",
+          endTime: "200000-01-01T12:00:00Z",
+        }),
+      HttpError
+    );
+    assert.throws(
+      () =>
+        validateCreateEventBody({
+          title: "Bad Calendar Date",
+          startTime: "2026-02-30T10:00:00Z",
+          endTime: "2026-03-01T12:00:00Z",
+        }),
+      HttpError
+    );
+    // Offset timestamps are accepted
+    const offsetEvent = validateCreateEventBody({
+      title: "IST Event",
+      startTime: "2026-12-21T15:30:00+05:30",
+      endTime: "2026-12-21T17:30:00+05:30",
+    });
+    assert.equal(offsetEvent.startTime.toISOString(), "2026-12-21T10:00:00.000Z");
+
+    // Impossible attendance windows (using default startTime/endTime when omitted)
+    assert.throws(
+      () =>
+        validateCreateEventBody({
+          title: "Opens After End",
+          startTime: "2026-12-21T10:00:00Z",
+          endTime: "2026-12-21T12:00:00Z",
+          attendanceOpensAt: "2026-12-21T13:00:00Z",
+        }),
+      HttpError
+    );
+    assert.throws(
+      () =>
+        validateCreateEventBody({
+          title: "Closes Before Start",
+          startTime: "2026-12-21T10:00:00Z",
+          endTime: "2026-12-21T12:00:00Z",
+          attendanceClosesAt: "2026-12-21T09:00:00Z",
+        }),
+      HttpError
+    );
+    assert.throws(
+      () =>
+        validateCreateEventBody({
+          title: "Zero Window",
+          startTime: "2026-12-21T10:00:00Z",
+          endTime: "2026-12-21T12:00:00Z",
+          attendanceOpensAt: "2026-12-21T10:30:00Z",
+          attendanceClosesAt: "2026-12-21T10:30:00Z",
+        }),
+      HttpError
+    );
   });
 });
 
@@ -448,6 +517,33 @@ describe("adminEvents.service", () => {
         service.updateEvent(event.id, { startTime: new Date("2026-12-21T13:00:00.000Z") }, org),
         is(400)
       );
+      await assert.rejects(
+        service.updateEvent(event.id, { attendanceOpensAt: new Date("2026-12-21T12:30:00.000Z") }, org),
+        is(400)
+      );
+      await assert.rejects(
+        service.updateEvent(event.id, { attendanceClosesAt: new Date("2026-12-21T09:30:00.000Z") }, org),
+        is(400)
+      );
+    });
+
+    it("refuses moving a published event into the past", async () => {
+      const { service, event } = await setup();
+      await service.publishEvent(event.id, org);
+      await assert.rejects(
+        service.updateEvent(
+          event.id,
+          {
+            startTime: new Date("2026-12-21T08:00:00.000Z"),
+            endTime: new Date("2026-12-21T09:00:00.000Z"),
+          },
+          org
+        ),
+        is(409)
+      );
+      // Non-time edits remain allowed on published events
+      const renamed = await service.updateEvent(event.id, { title: "Still valid" }, org);
+      assert.equal(renamed.event.title, "Still valid");
     });
   });
 
