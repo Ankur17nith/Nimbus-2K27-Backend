@@ -21,14 +21,16 @@ async function defaultGetDb() {
 }
 
 /**
- * True when the actor may manage this event: an admin, the event's creator, or
- * an organizer assigned to it. `event.organizers` must be pre-filtered to the
- * actor (see the Prisma selects below).
+ * True when the actor may manage this event: an admin, or an ORGANIZER who
+ * created it or is assigned to it. A demoted user keeps no access.
+ * `event.organizers` must be pre-filtered to the actor (see the Prisma selects below).
  * @param {{ id: string, role?: string }} actor
  * @param {{ createdById: string, organizers?: Array<unknown> }} event
  */
 export function canManageEvent(actor, event) {
-  if (String(actor.role ?? "").toUpperCase() === "ADMIN") return true;
+  const role = String(actor.role ?? "").toUpperCase();
+  if (role === "ADMIN") return true;
+  if (role !== "ORGANIZER") return false;
   if (event.createdById === actor.id) return true;
   return Array.isArray(event.organizers) && event.organizers.length > 0;
 }
