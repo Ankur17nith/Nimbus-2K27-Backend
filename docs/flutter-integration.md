@@ -19,9 +19,10 @@ All responses follow a consistent JSON envelope:
 Email sign-in is the active method. Google sign-in stays in the API but answers `503` until the backend sets `GOOGLE_CLIENT_IDS`.
 
 1. **Sign up:** `POST /auth/register` with `{ "email", "password" (8-128 chars), "name" }` returns `201` and `{ "verificationRequired": true, "email" }`. There are **no tokens yet**. Show a code screen.
-   Then `POST /auth/verify-email` with `{ "email", "password", "code", "name?" }` returns a session. The password and name sent here are the ones saved, so send what the user typed on the sign-up screen. `400 INVALID_CODE` means wrong or expired (10 minutes, 5 guesses). `POST /auth/resend-verification` `{ "email" }` sends another (at most once a minute, 5 an hour).
+   Then `POST /auth/verify-email` with `{ "email", "password", "code", "name?" }` returns a session. The password and name sent here are the ones saved, so send what the user typed on the sign-up screen. `400 INVALID_CODE` means wrong or expired (60 minutes, 5 guesses). The code is **8 letters and digits**, so use a text keyboard; case does not matter. `POST /auth/resend-verification` `{ "email" }` sends another (at most once a minute, 5 an hour).
 2. **Sign in:** `POST /auth/login` with `{ "email", "password" }` (add `"loginAs": "admin"` from Admin Login). `403 EMAIL_NOT_VERIFIED` means go to the code screen and resend. Only failed attempts are limited.
    **Forgot password:** `POST /auth/forgot-password` `{ "email" }`, then `POST /auth/reset-password` `{ "email", "code", "password" }`, then sign in.
+   **Device token:** session responses and `reset-password` return `deviceToken`. Store it securely, keep it after logout, and send it as the `x-nimbus-device-token` header on `/auth/login`. It stops strangers' failed attempts from locking the user out. On `429` at login, offer "Reset password".
    **Change password:** `POST /auth/change-password` (signed in) `{ "currentPassword", "newPassword" }` returns a new session; store the new tokens.
 3. Use `user.redirectTo` (`student_home` or `admin_dashboard`) to pick the first screen.
    (Google, when enabled: `POST /auth/google` with `{ "idToken": "<google_id_token>" }`.)

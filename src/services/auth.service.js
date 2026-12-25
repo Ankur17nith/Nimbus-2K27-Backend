@@ -9,8 +9,13 @@ import {
 } from "../utils/jwt.js";
 import { burnPasswordCheck, hashPassword, verifyPassword } from "../utils/password.js";
 import { sendCodeEmail } from "../utils/mailer.js";
+import { issueDeviceToken } from "../utils/deviceToken.js";
 
-const CODE_TTL_MS = 10 * 60_000;
+// The TTL must not be shorter than the send window: once the hourly sends are used up
+// (by anyone), the owner still holds a working code in their inbox.
+const CODE_TTL_MS = 60 * 60_000;
+const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // no 0/O or 1/I
+const CODE_LENGTH = 8;
 const CODE_COOLDOWN_MS = 60_000;
 const CODE_WINDOW_MS = 60 * 60_000;
 const CODE_MAX_SENDS = 5;
@@ -134,7 +139,10 @@ export function createAuthService({
     const cooldownCutoff = new Date(currentTime.getTime() - CODE_COOLDOWN_MS);
     const windowCutoff = new Date(currentTime.getTime() - CODE_WINDOW_MS);
 
-    const code = String(randomInt(0, 1_000_000)).padStart(6, "0");
+    const code = Array.from(
+      { length: CODE_LENGTH },
+      () => CODE_ALPHABET[randomInt(CODE_ALPHABET.length)]
+    ).join("");
     const codeHash = hashCode(user.id, purpose, code);
     const expiresAt = new Date(currentTime.getTime() + CODE_TTL_MS);
 
@@ -299,6 +307,8 @@ export function createAuthService({
       refreshToken: result.refresh.token,
       refreshExpiresAt: result.refreshExpiresAt.toISOString(),
       isNewUser,
+      // Send back as the x-nimbus-device-token header on later sign-ins.
+      deviceToken: issueDeviceToken(result.user.email, getConfig().accessSecret, now()),
       user: formatAuthUser(result.user),
     };
   }
@@ -625,7 +635,11 @@ export function createAuthService({
           data: { revokedAt: currentTime },
         });
       });
-      return { passwordReset: true };
+      return {
+        passwordReset: true,
+        // The code proved ownership, so this device can sign in even during an attack.
+        deviceToken: issueDeviceToken(user.email, getConfig().accessSecret, currentTime),
+      };
     },
 
     /** Ends every other session and returns a fresh one for this device. */

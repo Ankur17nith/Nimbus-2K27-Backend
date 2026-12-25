@@ -16,7 +16,7 @@ export function assertMailConfig(env = process.env) {
 
 export async function sendCodeEmail({ to, code, purpose }) {
   const subject = purpose === "reset" ? "Reset your Nimbus password" : "Verify your Nimbus email";
-  const text = `Your Nimbus code is ${code}. It expires in 10 minutes. If you did not ask for it, ignore this email.`;
+  const text = `Your Nimbus code is ${code}. It expires in 60 minutes. If you did not ask for it, ignore this email.`;
 
   if (!process.env.SMTP_URL) {
     assertMailConfig();

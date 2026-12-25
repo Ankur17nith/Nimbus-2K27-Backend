@@ -152,9 +152,11 @@ function readNewPassword(password, field = "password") {
 }
 
 function readCode(body) {
-  const code = typeof body.code === "string" ? body.code.trim() : "";
-  if (!/^\d{6}$/.test(code)) {
-    throw new HttpError(400, "Invalid request: 'code' must be 6 digits");
+  // Case, spaces and hyphens do not matter.
+  const code =
+    typeof body.code === "string" ? body.code.replace(/[\s-]/g, "").toUpperCase() : "";
+  if (!/^[A-HJ-NP-Z2-9]{8}$/.test(code)) {
+    throw new HttpError(400, "Invalid request: 'code' must be the 8-character code from the email");
   }
   return code;
 }
