@@ -1,3 +1,4 @@
+import { withStudyDetails } from "./rollNumber.service.js";
 import { randomUUID } from "node:crypto";
 
 import { getQrConfig } from "../config/qr.config.js";
@@ -467,6 +468,7 @@ export function createQrService({
             )
           : 0;
 
+        const student = withStudyDetails(row.user.studentProfile, currentTime);
         return {
           attendanceId: row.id,
           markedAt: row.markedAt.toISOString(),
@@ -477,9 +479,9 @@ export function createQrService({
             name: row.user.name,
             email: row.user.email,
             pictureUrl: row.user.pictureUrl ?? null,
-            rollNumber: row.user.studentProfile?.rollNumber ?? null,
-            department: row.user.studentProfile?.department ?? null,
-            yearOfStudy: row.user.studentProfile?.yearOfStudy ?? null,
+            rollNumber: student?.rollNumber ?? null,
+            department: student?.department ?? null,
+            yearOfStudy: student?.yearOfStudy ?? null,
           },
         };
       });
@@ -567,12 +569,13 @@ export function createQrService({
             )
           : 0;
         const fb = feedbackByUser.get(row.userId);
+        const student = withStudyDetails(row.user.studentProfile, now());
         return {
           name: row.user.name,
           email: row.user.email,
-          rollNumber: row.user.studentProfile?.rollNumber ?? null,
-          department: row.user.studentProfile?.department ?? null,
-          yearOfStudy: row.user.studentProfile?.yearOfStudy ?? null,
+          rollNumber: student?.rollNumber ?? null,
+          department: student?.department ?? null,
+          yearOfStudy: student?.yearOfStudy ?? null,
           markedAt: row.markedAt,
           points,
           rating: fb?.rating ?? null,

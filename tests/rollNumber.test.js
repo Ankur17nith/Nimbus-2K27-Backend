@@ -1,7 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 
-import { rollNumberFromEmail, saveRollNumber } from "../src/services/rollNumber.service.js";
+import { rollNumberFromEmail, saveRollNumber, withStudyDetails } from "../src/services/rollNumber.service.js";
 
 function makeTx(profiles = []) {
   const find = (where) => profiles.find((p) => Object.entries(where).every(([k, v]) => p[k] === v));
@@ -66,5 +66,35 @@ describe("roll number from the college email", () => {
     const tx = makeTx();
     await saveRollNumber(tx, { ...user, emailVerified: false });
     assert.equal(tx.profiles.length, 0);
+  });
+});
+
+describe("department and year from the roll number", () => {
+  const read = (rollNumber, day, more = {}) => {
+    const p = withStudyDetails({ rollNumber, department: null, yearOfStudy: null, ...more }, new Date(day));
+    return [p.department, p.yearOfStudy];
+  };
+  const CS = "Computer Science and Engineering";
+
+  it("moves the year up every July", () => {
+    assert.deepEqual(read("25BCS024", "2025-08-01"), [CS, 1]);
+    assert.deepEqual(read("25BCS024", "2026-06-30"), [CS, 1]);
+    assert.deepEqual(read("25BCS024", "2026-07-01"), [CS, 2]);
+    assert.deepEqual(read("25BCS024", "2026-12-25"), [CS, 2]);
+  });
+
+  it("stops after four years, or five for dual degree and architecture", () => {
+    assert.equal(read("22BCS001", "2026-12-25")[1], null);
+    assert.equal(read("22DCS001", "2026-12-25")[1], 5);
+    assert.deepEqual(read("22BAR001", "2026-12-25"), ["Architecture", 5]);
+    assert.equal(read("27BCS001", "2026-12-25")[1], null);
+  });
+
+  it("keeps what was entered by hand and leaves other numbers alone", () => {
+    assert.deepEqual(read("25BCS024", "2026-12-25", { department: "CSE", yearOfStudy: 1 }), ["CSE", 1]);
+    for (const roll of [null, "25MCS001", "25BXX001", "TEST-1"]) {
+      assert.deepEqual(read(roll, "2026-12-25"), [null, null]);
+    }
+    assert.equal(withStudyDetails(null), null);
   });
 });

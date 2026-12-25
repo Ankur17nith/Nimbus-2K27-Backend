@@ -49,3 +49,43 @@ export async function saveRollNumber(tx, user) {
     });
   }
 }
+
+// Letters 4 and 5 of a roll number, as in the college's own list of student emails.
+const BRANCHES = {
+  AR: "Architecture",
+  CE: "Civil Engineering",
+  CH: "Chemical Engineering",
+  CS: "Computer Science and Engineering",
+  EC: "Electronics and Communication Engineering",
+  EE: "Electrical Engineering",
+  MA: "Mathematics and Computing",
+  ME: "Mechanical Engineering",
+  MS: "Materials Science and Engineering",
+  PH: "Engineering Physics",
+};
+const FIRST_MONTH = 6; // July, when a new academic year starts.
+
+/**
+ * Fills an empty department and year from the roll number: in 25BCS024, 25 is the
+ * year of enrollment, B is bachelor's (D is dual degree) and CS is the branch.
+ * The year is worked out on every read, so it moves up on its own. Values that were
+ * entered by hand win. The year stays empty once the programme is over.
+ *
+ * @template {{ rollNumber?: string | null, department?: string | null, yearOfStudy?: number | null }} T
+ * @param {T | null | undefined} profile
+ * @param {Date} [now]
+ */
+export function withStudyDetails(profile, now = new Date()) {
+  const parts = /^(\d{2})([BD])([A-Z]{2})\d{3}$/.exec(profile?.rollNumber?.toUpperCase() ?? "");
+  const branch = parts ? BRANCHES[parts[3]] : undefined;
+  if (!branch) return profile ?? null;
+
+  const session = now.getUTCFullYear() - (now.getUTCMonth() < FIRST_MONTH ? 1 : 0);
+  const year = session - (2000 + Number(parts[1])) + 1;
+  const length = parts[2] === "D" || parts[3] === "AR" ? 5 : 4;
+  return {
+    ...profile,
+    department: profile.department ?? branch,
+    yearOfStudy: profile.yearOfStudy ?? (year >= 1 && year <= length ? year : null),
+  };
+}

@@ -4,6 +4,7 @@ import {
     getAttendedCountForUser,
     getTotalPointsForUser,
 } from "./profile.adapters.js";
+import { withStudyDetails } from "../../services/rollNumber.service.js";
 import { AppError } from "./profile.validation.js";
 
 /**
@@ -61,7 +62,7 @@ async function getActiveUserOrThrow(userId, client = prisma) {
 }
 
 function formatProfile(user) {
-    const sp = user.studentProfile ?? null;
+    const sp = withStudyDetails(user.studentProfile);
 
     return {
         id: user.id,
