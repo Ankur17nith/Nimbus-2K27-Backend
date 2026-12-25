@@ -332,6 +332,21 @@ export function createPointsService({ getDb = defaultGetDb, now = () => new Date
       }
     }
 
+    const attended = await db.attendance.findMany({
+      where: { eventId, userId: { in: allUserIds } },
+      select: { userId: true },
+    });
+    const present = new Set(attended.map((a) => a.userId));
+    const absent = allUserIds.filter((id) => !present.has(id));
+    if (absent.length > 0) {
+      const names = absent.map((id) => activeById.get(id).name).join(", ");
+      throw new HttpError(
+        409,
+        `Only students who checked in can win. Not checked in: ${names}`,
+        "WINNER_NOT_CHECKED_IN"
+      );
+    }
+
     return event;
   }
 

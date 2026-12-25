@@ -25,7 +25,7 @@ const CLUB_ID = "44444444-4444-4444-8444-444444444444";
 const EVENT_ID = "55555555-5555-4555-8555-555555555555";
 const DRAFT_EVENT_ID = "55555555-5555-4555-8555-555555555556";
 
-function makePointsDb({ pointTier = "STANDARD" } = {}) {
+function makePointsDb({ pointTier = "STANDARD", absent = new Set() } = {}) {
   const users = new Map([
     [STUDENT_1, { id: STUDENT_1, name: "Alice", isActive: true, deletedAt: null }],
     [STUDENT_2, { id: STUDENT_2, name: "Bob", isActive: true, deletedAt: null }],
@@ -70,6 +70,11 @@ function makePointsDb({ pointTier = "STANDARD" } = {}) {
       async findMany({ where }) {
         const ids = where?.id?.in ?? [];
         return ids.map((id) => users.get(id)).filter(Boolean);
+      },
+    },
+    attendance: {
+      async findMany({ where }) {
+        return where.userId.in.filter((id) => !absent.has(id)).map((userId) => ({ userId }));
       },
     },
     eventOrganizer: {
@@ -486,6 +491,25 @@ describe("points.service: results wait for the event to end", () => {
 
     clock = T0;
     assert.equal((await service.declareEventResults(EVENT_ID, body, admin)).awardsCount, 1);
+  });
+});
+
+describe("points.service: winners must have checked in", () => {
+  it("refuses declare and revise, and names who is missing", async () => {
+    const db = makePointsDb({ absent: new Set([STUDENT_2]) });
+    const service = createPointsService({ getDb: async () => db });
+    const admin = { id: ADMIN_ID, role: "ADMIN" };
+    const body = validateDeclareResultsBody({
+      mode: "EQUAL",
+      winners: [{ userId: STUDENT_1 }, { userId: STUDENT_2 }],
+    });
+    for (const method of ["declareEventResults", "reviseEventResults"]) {
+      await assert.rejects(
+        service[method](EVENT_ID, body, admin),
+        (e) => e.statusCode === 409 && e.code === "WINNER_NOT_CHECKED_IN" && e.message.endsWith(": Bob")
+      );
+    }
+    assert.equal(db._store.ledger.length, 0);
   });
 });
 
