@@ -116,3 +116,7 @@ The device ID is **required** (4-128 characters). Without it the scan returns `4
 
 * `GET /profile/me` — returns identity, `studentProfile`, `isProfileComplete`, `memberships`, `totalPoints`, and `attendance` history.
 * `PATCH /profile/me` — updates `rollNumber`, `department`, `yearOfStudy`.
+
+## Profile: verified roll numbers
+
+When `studentProfile.verificationStatus` is `VERIFIED`, show the roll number as read-only. `PATCH /profile/me` with a different roll number returns `409` and saves nothing, including other fields in the same request.

@@ -565,3 +565,43 @@ describe("Member 4 — Profile & Club Memberships API", () => {
         });
     });
 });
+
+describe("Verified students cannot change their roll number", () => {
+    const patch = (user, body) =>
+        request(app).patch("/api/v1/profile/me").set("x-dev-user-id", user.id).send(body);
+    const make = async (verificationStatus, rollNumber) => {
+        const user = await createUser();
+        await prisma.studentProfile.create({
+            data: { userId: user.id, rollNumber, department: "CSE", yearOfStudy: 2, verificationStatus },
+        });
+        return user;
+    };
+    const row = (user) => prisma.studentProfile.findUnique({ where: { userId: user.id } });
+
+    it("rejects a new roll number with 409 and changes nothing", async () => {
+        const user = await make("VERIFIED", "24LOCK001");
+        const res = await patch(user, { rollNumber: "24LOCK999", yearOfStudy: 3 });
+        expect(res.status).toBe(409);
+        expect(await row(user)).toMatchObject({ rollNumber: "24LOCK001", yearOfStudy: 2, verificationStatus: "VERIFIED" });
+    });
+
+    it("also rejects setting one on a verified profile that has none", async () => {
+        const user = await make("VERIFIED", null);
+        expect((await patch(user, { rollNumber: "24LOCK002" })).status).toBe(409);
+        expect((await row(user)).rollNumber).toBeNull();
+    });
+
+    it("allows the unchanged roll number and other fields", async () => {
+        const user = await make("VERIFIED", "24LOCK003");
+        const res = await patch(user, { rollNumber: " 24LOCK003 ", yearOfStudy: 3 });
+        expect(res.status).toBe(200);
+        expect(await row(user)).toMatchObject({ yearOfStudy: 3, verificationStatus: "VERIFIED" });
+    });
+
+    it("still lets unverified and pending students correct it", async () => {
+        for (const [status, roll] of [["UNVERIFIED", "24LOCK004"], ["PENDING", "24LOCK005"]]) {
+            const user = await make(status, roll);
+            expect((await patch(user, { rollNumber: `${roll}X` })).status).toBe(200);
+        }
+    });
+});
