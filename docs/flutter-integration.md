@@ -25,7 +25,7 @@ Email sign-in is the active method. Google sign-in stays in the API but answers 
    **Device token:** session responses and `reset-password` return `deviceToken`. Store it securely, keep it after logout, and send it as the `x-nimbus-device-token` header on `/auth/login`. It stops strangers' failed attempts from locking the user out. On `429` at login, offer "Reset password".
    **Change password:** `POST /auth/change-password` (signed in) `{ "currentPassword", "newPassword" }` returns a new session; store the new tokens.
 3. Use `user.redirectTo` (`student_home` or `admin_dashboard`) to pick the first screen.
-   (Google, when enabled: `POST /auth/google` with `{ "idToken": "<google_id_token>" }`.)
+   (Google via Firebase Auth: set `FIREBASE_PROJECT_ID` on the backend and send the Firebase ID token from `user.getIdToken()` to `POST /auth/google` as `{ "idToken": "<firebase_id_token>" }`. If `FIREBASE_PROJECT_ID` is unset, `GOOGLE_CLIENT_IDS` enables raw Google OAuth ID tokens instead.)
 3. Store `accessToken` (in memory / secure storage) and `refreshToken` (in `flutter_secure_storage`).
 4. Attach `Authorization: Bearer <accessToken>` on authenticated requests.
 5. **Token Refresh:** When any API returns `401` with `code: "ACCESS_TOKEN_EXPIRED"`, call:

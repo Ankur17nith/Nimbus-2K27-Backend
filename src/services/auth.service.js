@@ -5,6 +5,7 @@ import {
   generateRefreshToken,
   hashRefreshToken,
   signAccessToken,
+  verifyFirebaseIdToken,
   verifyGoogleIdToken,
 } from "../utils/jwt.js";
 import { burnPasswordCheck, hashPassword, verifyPassword } from "../utils/password.js";
@@ -60,6 +61,16 @@ const GOOGLE_FAILURE_MAP = Object.freeze({
     "DISALLOWED_EMAIL_DOMAIN",
     "This email domain is not allowed to sign in",
   ],
+  DISALLOWED_PROVIDER: [
+    403,
+    "DISALLOWED_AUTH_PROVIDER",
+    "This sign-in provider is not allowed on this endpoint",
+  ],
+  NOT_YET_VALID: [
+    401,
+    "INVALID_GOOGLE_TOKEN",
+    "Google ID token is not valid yet",
+  ],
 });
 
 function formatAuthUser(user) {
@@ -107,6 +118,7 @@ export function createAuthService({
   now = () => new Date(),
   getConfig = getAuthConfig,
   verifyGoogleToken = verifyGoogleIdToken,
+  verifyFirebaseToken = verifyFirebaseIdToken,
   sendCode = sendCodeEmail,
 } = {}) {
   const invalidCode = () => new AuthError(400, "INVALID_CODE", "Invalid or expired code");
@@ -122,10 +134,20 @@ export function createAuthService({
     return bucket;
   }
 
-  function recordFailedGuess(key, codeHash, expiresAt, purpose) {
-    if (guessBuckets.size > 10_000) guessBuckets.clear();
+  function recordFailedGuess(key, codeHash, expiresAt, purpose, currentTime) {
+    if (guessBuckets.size > 10_000) {
+      for (const [k, b] of guessBuckets.entries()) {
+        if (b.expiresAt <= currentTime) guessBuckets.delete(k);
+      }
+      // If still oversized after pruning expired entries, drop oldest entries only.
+      while (guessBuckets.size > 10_000) {
+        const oldestKey = guessBuckets.keys().next().value;
+        guessBuckets.delete(oldestKey);
+      }
+    }
     const prev = guessBuckets.get(key);
     const count = prev && prev.codeHash === codeHash ? prev.count + 1 : 1;
+    guessBuckets.delete(key);
     guessBuckets.set(key, { codeHash, count, expiresAt });
     if (count >= CODE_MAX_ATTEMPTS && purpose === "reset") {
       console.warn(`Password reset attempts limit reached for ${key}`);
@@ -257,7 +279,7 @@ export function createAuthService({
       data: { expiresAt: currentTime },
     });
     if (used.count === 0) {
-      recordFailedGuess(bucketKey, row.codeHash, row.expiresAt, purpose);
+      recordFailedGuess(bucketKey, row.codeHash, row.expiresAt, purpose, currentTime);
       throw invalidCode();
     }
     guessBuckets.delete(bucketKey);
@@ -332,7 +354,8 @@ export function createAuthService({
      */
     async loginWithGoogle({ idToken, loginAs = "student", userAgent = null }) {
       const config = getConfig();
-      if (config.googleClientIds.length === 0) {
+      const useFirebase = Boolean(config.firebaseProjectId);
+      if (!useFirebase && config.googleClientIds.length === 0) {
         throw new AuthError(
           503,
           "GOOGLE_AUTH_NOT_CONFIGURED",
@@ -341,11 +364,17 @@ export function createAuthService({
       }
 
       const currentTime = now();
-      const verified = await verifyGoogleToken(idToken, {
-        clientIds: config.googleClientIds,
-        allowedEmailDomains: config.allowedEmailDomains,
-        nowMs: currentTime.getTime(),
-      });
+      const verified = useFirebase
+        ? await verifyFirebaseToken(idToken, {
+            projectId: config.firebaseProjectId,
+            allowedEmailDomains: config.allowedEmailDomains,
+            nowMs: currentTime.getTime(),
+          })
+        : await verifyGoogleToken(idToken, {
+            clientIds: config.googleClientIds,
+            allowedEmailDomains: config.allowedEmailDomains,
+            nowMs: currentTime.getTime(),
+          });
 
       if (!verified.ok) {
         const mapped = GOOGLE_FAILURE_MAP[verified.reason] ?? [
@@ -480,16 +509,7 @@ export function createAuthService({
         return { user, access, refresh, refreshExpiresAt, isNewUser };
       });
 
-      return {
-        tokenType: "Bearer",
-        accessToken: result.access.token,
-        expiresIn: result.access.expiresIn,
-        expiresAt: result.access.expiresAt.toISOString(),
-        refreshToken: result.refresh.token,
-        refreshExpiresAt: result.refreshExpiresAt.toISOString(),
-        isNewUser: result.isNewUser,
-        user: formatAuthUser(result.user),
-      };
+      return sessionResponse(result, result.isNewUser);
     },
 
     /**
@@ -573,9 +593,8 @@ export function createAuthService({
       if (!found || found.emailVerified || !found.isActive || found.deletedAt !== null) {
         throw invalidCode();
       }
-      await consumeCode(db, found.id, "verify", code, currentTime, clientIp);
-
       const result = await db.$transaction(async (tx) => {
+        await consumeCode(tx, found.id, "verify", code, currentTime, clientIp);
         const user = await tx.user.update({
           where: { id: found.id },
           data: {
@@ -622,9 +641,8 @@ export function createAuthService({
       const db = await getDb();
       const user = await db.user.findUnique({ where: { email }, select: USER_AUTH_SELECT });
       if (!user || !user.isActive || user.deletedAt !== null) throw invalidCode();
-      await consumeCode(db, user.id, "reset", code, currentTime, clientIp);
-
       await db.$transaction(async (tx) => {
+        await consumeCode(tx, user.id, "reset", code, currentTime, clientIp);
         // Receiving the code proves ownership of the address.
         await tx.user.update({
           where: { id: user.id },
