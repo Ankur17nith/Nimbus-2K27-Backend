@@ -75,6 +75,8 @@ Send the scanned string and a persistent per-install/device ID:
 ```
 *(You can also pass `x-device-id` as an HTTP header.)*
 
+The device ID is **required** (4-128 characters). Without it the scan returns `400 DEVICE_ID_REQUIRED`.
+
 ### Handling Scan Responses
 
 | HTTP | `code` | Recommended Flutter UI |
@@ -85,6 +87,7 @@ Send the scanned string and a persistent per-install/device ID:
 | `409` | `DEVICE_ALREADY_USED` | Show error ("Another account already marked attendance from this device"). |
 | `410` | `QR_SESSION_REVOKED` / `QR_SESSION_EXPIRED` | Close scanner ("Attendance session has ended"). |
 | `409` | `ATTENDANCE_NOT_OPEN_YET` / `ATTENDANCE_CLOSED` / `EVENT_CANCELLED` | Close scanner and show `message`. |
+| `400` | `DEVICE_ID_REQUIRED` | App bug or old version: send the device ID, or ask the user to update. |
 | `400` | `INVALID_QR` | Show "Invalid QR code" and let user rescan. |
 | `429` | `RATE_LIMITED` | Pause scanning for `retryAfterSeconds` seconds. |
 

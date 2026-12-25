@@ -148,6 +148,12 @@ describe("auth.config", () => {
     assert.equal(cfg.refreshExpiresDays, 30);
   });
 
+  it("requires a secret unless NODE_ENV is explicitly development or test", () => {
+    for (const env of [{}, { NODE_ENV: "" }, { NODE_ENV: "staging" }, { NODE_ENV: "Production" }]) {
+      assert.throws(() => loadAuthConfig(env), /JWT_ACCESS_SECRET/);
+    }
+  });
+
   it("requires strong JWT_ACCESS_SECRET in production", () => {
     assert.throws(
       () => loadAuthConfig({ NODE_ENV: "production" }),

@@ -15,7 +15,25 @@ const { prisma } = await import("../../lib/prisma.js");
 
 const RANDOM_UUID = "00000000-0000-4000-8000-000000000001";
 
+// The database NAME must be a test one ("nimbus_test"). Matching the whole URL is not
+// enough: a password or host that contains "test" would pass.
+function assertTestDatabase() {
+    let name = "";
+    try {
+        name = new URL(process.env.DATABASE_URL ?? "").pathname.slice(1);
+    } catch {
+        // An unparsable URL is treated as unsafe.
+    }
+    if (!/(^|[_-])test($|[_-])/i.test(name)) {
+        throw new Error(
+            "Refusing to run tests: DATABASE_URL must point to a test database (.env.test)"
+        );
+    }
+}
+
 async function cleanDatabase() {
+    // Checked here because Vitest still runs afterAll when beforeAll fails.
+    assertTestDatabase();
     // Delete in FK-safe order (no triggers, explicit Restrict FKs).
     await prisma.pointsLedger.deleteMany();
     await prisma.attendance.deleteMany();
@@ -47,11 +65,7 @@ async function createUser(overrides = {}) {
 
 describe("Member 4 — Profile & Club Memberships API", () => {
     beforeAll(async () => {
-        if (!process.env.DATABASE_URL?.includes("test")) {
-            throw new Error(
-                "Refusing to run tests: DATABASE_URL must point to a test database (.env.test)"
-            );
-        }
+        assertTestDatabase();
         await prisma.$connect();
     });
 

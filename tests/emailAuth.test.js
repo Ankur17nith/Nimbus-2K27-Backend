@@ -179,8 +179,8 @@ describe("password hashing", () => {
 describe("reserved admin emails (config)", () => {
   it("collects POINTS_ADMIN_EMAIL and ADMIN_EMAIL, lower-cased, ignoring blanks", () => {
     assert.deepEqual(CONFIG.reservedEmails, [ADMIN_EMAIL, "owner@example.com"]);
-    assert.deepEqual(loadAuthConfig({}).reservedEmails, []);
-    assert.deepEqual(loadAuthConfig({ ADMIN_EMAIL: "  " }).reservedEmails, []);
+    assert.deepEqual(loadAuthConfig({ NODE_ENV: "test" }).reservedEmails, []);
+    assert.deepEqual(loadAuthConfig({ NODE_ENV: "test", ADMIN_EMAIL: "  " }).reservedEmails, []);
   });
 });
 

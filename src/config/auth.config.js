@@ -1,9 +1,13 @@
+import { randomBytes } from "node:crypto";
+import { isDevOrTest } from "./runtimeEnv.js";
+
 export const DEFAULT_ACCESS_EXPIRES_SECONDS = 15 * 60; // 15 minutes
 export const DEFAULT_REFRESH_EXPIRES_DAYS = 30;
 export const MIN_JWT_SECRET_LENGTH = 32;
 
-const DEV_FALLBACK_JWT_SECRET =
-  "dev-only-jwt-secret-change-in-production-min-32-chars";
+// Used only in development/test when no secret is set. It is random per process, so
+// nothing in the repository can sign a valid token. Sessions end on restart.
+const EPHEMERAL_JWT_SECRET = randomBytes(48).toString("base64url");
 
 function readPositiveInt(raw, name, fallback) {
   if (raw === undefined || raw === "") return fallback;
@@ -16,7 +20,7 @@ function readPositiveInt(raw, name, fallback) {
 /**
  * Loads and validates authentication & Google OAuth configuration.
  *
- *   JWT_ACCESS_SECRET           required in production (>= 32 chars)
+ *   JWT_ACCESS_SECRET           required unless NODE_ENV is development or test (>= 32 chars)
  *   JWT_ACCESS_EXPIRES_SECONDS  access token lifetime in seconds (default 900)
  *   JWT_REFRESH_EXPIRES_DAYS    refresh token lifetime in days (default 30)
  *   GOOGLE_CLIENT_IDS           comma-separated OAuth client IDs (Web/Android/iOS)
@@ -39,12 +43,12 @@ export function loadAuthConfig(env = process.env) {
       );
     }
     accessSecret = rawSecret;
-  } else if (isProd) {
-    throw new Error(
-      `JWT_ACCESS_SECRET must be set to at least ${MIN_JWT_SECRET_LENGTH} characters in production`
-    );
+  } else if (isDevOrTest(env)) {
+    accessSecret = EPHEMERAL_JWT_SECRET;
   } else {
-    accessSecret = DEV_FALLBACK_JWT_SECRET;
+    throw new Error(
+      `JWT_ACCESS_SECRET must be set to at least ${MIN_JWT_SECRET_LENGTH} characters (required in production and whenever NODE_ENV is not development or test)`
+    );
   }
 
   const accessExpiresSeconds = readPositiveInt(

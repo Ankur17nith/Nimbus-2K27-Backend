@@ -21,14 +21,16 @@ async function defaultGetDb() {
 }
 
 /**
- * True when the actor may manage this event: an admin, the event's creator, or
- * an organizer assigned to it. `event.organizers` must be pre-filtered to the
- * actor (see the Prisma selects below).
+ * True when the actor may manage this event: an admin, or an ORGANIZER who
+ * created it or is assigned to it. A demoted user keeps no access.
+ * `event.organizers` must be pre-filtered to the actor (see the Prisma selects below).
  * @param {{ id: string, role?: string }} actor
  * @param {{ createdById: string, organizers?: Array<unknown> }} event
  */
 export function canManageEvent(actor, event) {
-  if (String(actor.role ?? "").toUpperCase() === "ADMIN") return true;
+  const role = String(actor.role ?? "").toUpperCase();
+  if (role === "ADMIN") return true;
+  if (role !== "ORGANIZER") return false;
   if (event.createdById === actor.id) return true;
   return Array.isArray(event.organizers) && event.organizers.length > 0;
 }
@@ -430,13 +432,25 @@ export function createQrService({
             },
             points: {
               where: { reason: "ATTENDANCE" },
-              select: { id: true, amount: true, createdAt: true },
+              select: {
+                id: true,
+                amount: true,
+                createdAt: true,
+                reversedBy: { select: { amount: true } },
+              },
             },
           },
         }),
         typeof db.pointsLedger?.aggregate === "function"
           ? db.pointsLedger.aggregate({
-              where: { eventId, reason: "ATTENDANCE" },
+              // Attendance awards and their reversals. Winner bonuses stay out.
+              where: {
+                eventId,
+                OR: [
+                  { reason: "ATTENDANCE" },
+                  { reversesEntry: { is: { reason: "ATTENDANCE" } } },
+                ],
+              },
               _sum: { amount: true },
             })
           : Promise.resolve({ _sum: { amount: 0 } }),
@@ -445,7 +459,11 @@ export function createQrService({
       const total = filteredTotal ?? totalAttendees;
       const items = rows.map((row) => {
         const pointsAwarded = Array.isArray(row.points)
-          ? row.points.reduce((sum, entry) => sum + (entry.amount ?? 0), 0)
+          ? row.points.reduce(
+              // A reversal's amount is negative.
+              (sum, entry) => sum + (entry.amount ?? 0) + (entry.reversedBy?.amount ?? 0),
+              0
+            )
           : 0;
 
         return {
@@ -470,7 +488,6 @@ export function createQrService({
         event: {
           id: event.id,
           title: event.title ?? null,
-          points: event.points ?? 0,
           status: event.status.toLowerCase(),
         },
         summary: {

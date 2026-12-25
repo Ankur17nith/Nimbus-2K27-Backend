@@ -791,7 +791,7 @@ paths:
           name: x-device-id
           schema:
             type: string
-          description: Optional (or required if QR_REQUIRE_DEVICE_ID=true) client device identifier
+          description: Client device identifier, here or as deviceId in the body. Required unless QR_REQUIRE_DEVICE_ID=false
       requestBody:
         required: true
         content:
