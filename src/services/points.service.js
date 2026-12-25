@@ -293,8 +293,24 @@ export function createPointsService({ getDb = defaultGetDb } = {}) {
       );
     }
 
-    // Verify all winning users exist and are active.
     const allUserIds = winners.flatMap((w) => w.userIds);
+
+    // Nobody awards themselves, and whoever runs the event cannot win it (otherwise
+    // two organizers could simply award each other).
+    if (allUserIds.includes(actor.id)) {
+      throw new HttpError(403, "You cannot award winner points to yourself");
+    }
+    const staffWinner =
+      allUserIds.includes(event.createdById) ||
+      (await db.eventOrganizer.findFirst({
+        where: { eventId, userId: { in: allUserIds } },
+        select: { userId: true },
+      }));
+    if (staffWinner) {
+      throw new HttpError(403, "The event's creator and organizers cannot be its winners");
+    }
+
+    // Verify all winning users exist and are active.
     const users = await db.user.findMany({
       where: { id: { in: allUserIds } },
       select: { id: true, name: true, isActive: true, deletedAt: true },

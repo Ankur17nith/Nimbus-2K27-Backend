@@ -72,6 +72,12 @@ function makePointsDb({ pointTier = "STANDARD" } = {}) {
         return ids.map((id) => users.get(id)).filter(Boolean);
       },
     },
+    eventOrganizer: {
+      async findFirst({ where }) {
+        const assigned = events.get(where.eventId)?.organizers ?? [];
+        return assigned.find((o) => where.userId.in.includes(o.userId)) ?? null;
+      },
+    },
     club: {
       async findUnique({ where }) {
         return clubs.get(where.id) ?? null;
@@ -386,6 +392,33 @@ describe("points.service: event results, team awards, revisions, and reversals",
     assert.equal(revised.entries[0].amount, 90);
     assert.equal((await service.getUserPointsHistory(STUDENT_1)).totalPoints, 15);
     assert.equal((await service.getUserPointsHistory(STUDENT_3)).totalPoints, 90);
+  });
+
+  it("refuses self-awards and awards to the event's own creator or organizers", async () => {
+    const db = makePointsDb();
+    const service = createPointsService({ getDb: async () => db });
+    const org = { id: ORG_ID, role: "ORGANIZER" };
+    const admin = { id: ADMIN_ID, role: "ADMIN" };
+    const solo = (userId) => validateDeclareResultsBody({ mode: "SOLO", winners: [{ userId }] });
+    const forbidden = (e) => e instanceof HttpError && e.statusCode === 403;
+    db._store.events.get(EVENT_ID).organizers = [{ userId: STUDENT_2 }];
+
+    for (const method of ["declareEventResults", "reviseEventResults"]) {
+      // Self, including hidden inside a team.
+      await assert.rejects(service[method](EVENT_ID, solo(ORG_ID), org), forbidden);
+      const team = validateDeclareResultsBody({
+        mode: "SOLO",
+        winners: [{ userIds: [STUDENT_1, ORG_ID] }],
+      });
+      await assert.rejects(service[method](EVENT_ID, team, org), forbidden);
+      await assert.rejects(service[method](EVENT_ID, solo(ADMIN_ID), admin), forbidden);
+      // Creator and assigned organizer, even when someone else declares.
+      await assert.rejects(service[method](EVENT_ID, solo(ORG_ID), admin), forbidden);
+      await assert.rejects(service[method](EVENT_ID, solo(STUDENT_2), org), forbidden);
+    }
+    assert.equal(db._store.ledger.length, 0);
+    const ok = await service.declareEventResults(EVENT_ID, solo(STUDENT_1), org);
+    assert.equal(ok.awardsCount, 1);
   });
 
   it("points.controller returns 201 on declareResults and 200 on reviseResults", async () => {
