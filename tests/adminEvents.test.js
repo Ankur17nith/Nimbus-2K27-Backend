@@ -288,15 +288,24 @@ describe("adminEvents.service", () => {
       (e) => e instanceof HttpError && e.statusCode === 403
     );
 
-    // Assign helper organizer -> now allowed to edit & publish
+    // Assign helper organizer -> now allowed to edit title & publish, but NOT pointTier or cancel
     await service.assignOrganizer(created.id, ASSIGNED_ID, org);
     const { event: updated } = await service.updateEvent(
       created.id,
-      { title: "Hack 2.0", pointTier: "FLAGSHIP" },
+      { title: "Hack 2.0" },
       assigned
     );
     assert.equal(updated.title, "Hack 2.0");
-    assert.equal(updated.pointTier, "flagship");
+    await assert.rejects(
+      service.updateEvent(created.id, { pointTier: "FLAGSHIP" }, assigned),
+      (e) => e instanceof HttpError && e.statusCode === 403
+    );
+    const { event: tierUpdated } = await service.updateEvent(
+      created.id,
+      { pointTier: "FLAGSHIP" },
+      org
+    );
+    assert.equal(tierUpdated.pointTier, "flagship");
 
     clockMs += 5000;
     const { event: published } = await service.publishEvent(created.id, org);
@@ -310,6 +319,11 @@ describe("adminEvents.service", () => {
       revokedAt: null,
       revokedById: null,
     });
+    // Assigned helper cannot cancel event (only creator or admin)
+    await assert.rejects(
+      service.cancelEvent(created.id, assigned),
+      (e) => e instanceof HttpError && e.statusCode === 403
+    );
     clockMs += 5000;
     const { event: cancelled } = await service.cancelEvent(created.id, {
       id: ADMIN_ID,
@@ -553,6 +567,60 @@ describe("adminEvents.service", () => {
       const endNow = new Date(T0 + 30 * 60_000 - 5000);
       const ended = await midEvent.updateEvent(event.id, { endTime: endNow }, org);
       assert.equal(ended.event.endTime, endNow.toISOString());
+    });
+
+    it("cancelling an event reverses unreversed attendance and winner points once", async () => {
+      const { db, service, event } = await setup();
+      const createdReversals = [];
+      const awards = [
+        { id: "led-1", eventId: event.id, userId: STUDENT_ID, amount: 15, reason: "ATTENDANCE", reversedBy: null },
+        { id: "led-2", eventId: event.id, userId: STUDENT_ID, amount: 60, reason: "WINNER_BONUS", reversedBy: null },
+      ];
+      db.pointsLedger = {
+        async findMany() { return awards; },
+        async create({ data }) {
+          createdReversals.push(data);
+          return { id: `rev-${createdReversals.length}`, ...data };
+        },
+      };
+      await service.cancelEvent(event.id, org);
+      await service.cancelEvent(event.id, admin);
+      assert.equal(createdReversals.length, 2);
+      assert.deepEqual(
+        createdReversals.map((r) => [r.reversesEntryId, r.amount, r.reason]),
+        [
+          ["led-1", -15, "REVERSAL"],
+          ["led-2", -60, "REVERSAL"],
+        ]
+      );
+    });
+
+    it("locks pointTier after winner results are declared", async () => {
+      const { db, service, event } = await setup();
+      db.pointsLedger = {
+        async findFirst() { return { id: "win-1" }; },
+      };
+      await assert.rejects(
+        service.updateEvent(event.id, { pointTier: "FLAGSHIP" }, org),
+        is(409)
+      );
+    });
+
+    it("END EVENT clamps attendanceClosesAt and revokes live QR sessions immediately", async () => {
+      const { db, service, event } = await setup();
+      await service.updateEvent(
+        event.id,
+        { attendanceClosesAt: new Date(T0 + 90 * 60_000) },
+        org
+      );
+      await service.publishEvent(event.id, org);
+      const qr = { id: "qr-live", eventId: event.id, revokedAt: null, expiresAt: new Date(T0 + 90 * 60_000) };
+      db._store.qrSessions.push(qr);
+      const mid = createAdminEventsService({ getDb: async () => db, now: () => new Date(T0 + 30 * 60_000) });
+      const endNow = new Date(T0 + 30 * 60_000 - 1000);
+      const res = await mid.updateEvent(event.id, { endTime: endNow }, org);
+      assert.equal(res.event.attendanceClosesAt, endNow.toISOString());
+      assert.ok(qr.revokedAt);
     });
   });
 

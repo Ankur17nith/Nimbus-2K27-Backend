@@ -1,6 +1,12 @@
 import { HttpError } from "../utils/httpError.js";
 import { isValidUuid } from "./events.validator.js";
 
+const OPTIONS_BY_RATING = [
+  { min: 1, max: 3, codes: new Set(["CONTENT", "PACING", "ORGANISATION", "NEEDS_CLEARER_EXPLANATION", "OTHERS"]) },
+  { min: 4, max: 6, codes: new Set(["CONTENT", "PACING", "MORE_INTERACTION", "VENUE", "OTHERS"]) },
+  { min: 7, max: 10, codes: new Set(["WELL_ORGANISED", "ENGAGING", "USEFUL", "GREAT_VENUE", "OTHERS"]) },
+];
+
 export const ALLOWED_FEEDBACK_OPTIONS = Object.freeze([
   // Rating 1-3
   "CONTENT",
@@ -19,8 +25,11 @@ export const ALLOWED_FEEDBACK_OPTIONS = Object.freeze([
   "OTHERS",
 ]);
 
-const ALLOWED_OPTIONS_SET = new Set(ALLOWED_FEEDBACK_OPTIONS);
 const MAX_COMMENT_LENGTH = 500;
+
+function allowedOptionsForRating(rating) {
+  return OPTIONS_BY_RATING.find((b) => rating >= b.min && rating <= b.max).codes;
+}
 
 /**
  * Validates the :id / :eventId route parameter for feedback endpoints.
@@ -68,12 +77,13 @@ export function validateSubmitFeedbackBody(body) {
       );
     }
 
+    const allowedForRating = allowedOptionsForRating(rating);
     const seen = new Set();
     for (const item of body.options) {
-      if (typeof item !== "string" || !ALLOWED_OPTIONS_SET.has(item)) {
+      if (typeof item !== "string" || !allowedForRating.has(item)) {
         throw new HttpError(
           400,
-          `Invalid feedback: unknown option '${String(item)}'`,
+          `Invalid feedback: option '${String(item)}' is not valid for rating ${rating}`,
           "INVALID_FEEDBACK"
         );
       }

@@ -832,6 +832,7 @@ paths:
                   maximum: 10
                 options:
                   type: array
+                  description: Unique tag codes allowed for the rating bucket (1-3, 4-6, or 7-10)
                   items:
                     type: string
                     enum:
@@ -1171,6 +1172,96 @@ paths:
       responses:
         "200":
           description: Success
+
+  /leaderboards/students:
+    get:
+      tags: [Leaderboards]
+      summary: Students leaderboard ranked by net points (includes STUDENT and ORGANIZER roles)
+      security:
+        - BearerAuth: []
+      parameters:
+        - in: query
+          name: limit
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+        - in: query
+          name: offset
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 100000
+      responses:
+        "200":
+          description: Ranked student entries plus caller summary (me)
+
+  /admin/users/{userId}/role:
+    patch:
+      tags: [Admin Users]
+      summary: Change a user's role and invalidate existing tokens (ADMIN)
+      security:
+        - BearerAuth: []
+      parameters:
+        - in: path
+          name: userId
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [role]
+              properties:
+                role:
+                  type: string
+                  enum: [STUDENT, ORGANIZER, ADMIN]
+      responses:
+        "200":
+          description: Updated user
+        "403":
+          description: FORBIDDEN
+        "404":
+          description: USER_NOT_FOUND
+        "409":
+          description: SELF_MODIFICATION_FORBIDDEN
+
+  /admin/users/{userId}/status:
+    patch:
+      tags: [Admin Users]
+      summary: Activate or deactivate a user; deactivation invalidates existing tokens (ADMIN)
+      security:
+        - BearerAuth: []
+      parameters:
+        - in: path
+          name: userId
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [isActive]
+              properties:
+                isActive:
+                  type: boolean
+      responses:
+        "200":
+          description: Updated user
+        "403":
+          description: FORBIDDEN
+        "404":
+          description: USER_NOT_FOUND
+        "409":
+          description: SELF_MODIFICATION_FORBIDDEN
 
   /qr/render:
     get:

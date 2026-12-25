@@ -2,7 +2,7 @@
 
 PostgreSQL schema, migrations, seeding and local reset runbook (Prisma 7, config in `prisma7.config.ts`).
 
-**Synced through migration:** `20261223190000_add_user_token_version`. The source of truth is `prisma/schema.prisma` plus the SQL in `prisma/migrations/`.
+**Synced through migration:** `20261225173000_add_event_feedback`. The source of truth is `prisma/schema.prisma` plus the SQL in `prisma/migrations/`.
 
 ## Conventions
 
@@ -36,6 +36,8 @@ erDiagram
   users ||--o{ club_leaderboard_audits : "changed by"
   events ||--o{ event_club_rankings : ranks
   clubs ||--o{ event_club_rankings : ranked
+  events ||--o{ event_feedback : receives
+  users ||--o{ event_feedback : submits
 ```
 
 `users` is also referenced by `qr_sessions.created_by_id` / `revoked_by_id`, `event_organizers.assigned_by_id`, `points_ledger.awarded_by_id` and `event_club_rankings.updated_by_id`.
@@ -68,6 +70,7 @@ The image `docs/erd/nimbus-erd.png` matches this schema. The Figma board is olde
 | --- | --- | --- |
 | `qr_sessions` | `id`, `event_id`, `token_hash`, `created_by_id`, `created_at`, `expires_at`, `revoked_at`, `revoked_by_id` | `token_hash` unique. Expiry is after creation |
 | `attendance` | `id`, `event_id`, `user_id`, `qr_session_id`, `device_hash`, `marked_at` | One per event and user. One per event and device when `device_hash` is present |
+| `event_feedback` | `id`, `event_id`, `user_id`, `rating`, `options`, `comment`, `created_at` | One per event and user. `rating` CHECK 1 to 10. Append-only |
 | `points_ledger` | `id`, `user_id`, `amount`, `reason`, `note`, `event_id`, `attendance_id`, `awarded_by_id`, `reverses_entry_id`, `idempotency_key`, `created_at` | Append-only by convention. Amount is not zero. An entry can be reversed once and cannot reverse itself. One `attendance` award per attendance record. `idempotency_key` unique |
 
 ### Leaderboard
@@ -95,7 +98,7 @@ The image `docs/erd/nimbus-erd.png` matches this schema. The Figma board is olde
 - Attendance awards 15 points. Winner bonuses depend on `point_tier` (pool / solo cap): small 60 / 45, standard 120 / 90, flagship 180 / 135.
 - A student's total is the sum of their `points_ledger` rows. Corrections are new rows, never edits.
 - There is one overall **club** leaderboard, ordered by admins through `clubs.tie_break_order`. Clubs have no points.
-- There is no student leaderboard yet.
+- The student leaderboard (`GET /api/v1/leaderboards/students`) ranks active `STUDENT` and `ORGANIZER` users by their net `points_ledger` sum (admins excluded).
 
 ## Access control
 
@@ -116,6 +119,7 @@ ADMIN_EMAIL=you@example.com ADMIN_PASSWORD='12+ characters' npm run seed:admin
 5. `20261222160000_club_leaderboard_admin`: `clubs.tie_break_order`, `club_leaderboard_audits`
 6. `20261223120000_email_codes_and_token_rotation`: `email_codes`, `refresh_tokens.rotated_at`; ends sessions of unverified accounts
 7. `20261223190000_add_user_token_version`: `users.token_version`
+8. `20261225173000_add_event_feedback`: `event_feedback` table with rating check (1..10) and unique `(event_id, user_id)`
 
 > Never edit an applied migration. Create a new one with `npx prisma migrate dev --name <change>` (add `--create-only` when you need raw SQL constraints).
 

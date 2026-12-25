@@ -136,6 +136,14 @@ describe("feedback.validator", () => {
       options: [],
       comment: null,
     });
+    assert.deepEqual(
+      validateSubmitFeedbackBody({ rating: 2, options: ["NEEDS_CLEARER_EXPLANATION", "OTHERS"] }),
+      { rating: 2, options: ["NEEDS_CLEARER_EXPLANATION", "OTHERS"], comment: null }
+    );
+    assert.deepEqual(
+      validateSubmitFeedbackBody({ rating: 5, options: ["MORE_INTERACTION", "VENUE"] }),
+      { rating: 5, options: ["MORE_INTERACTION", "VENUE"], comment: null }
+    );
 
     for (const bad of [
       null,
@@ -147,6 +155,9 @@ describe("feedback.validator", () => {
       { rating: 8, options: "ENGAGING" },
       { rating: 8, options: ["UNKNOWN_TAG"] },
       { rating: 8, options: ["ENGAGING", "ENGAGING"] },
+      { rating: 10, options: ["CONTENT"] },
+      { rating: 2, options: ["GREAT_VENUE"] },
+      { rating: 5, options: ["WELL_ORGANISED"] },
       { rating: 8, comment: 123 },
       { rating: 8, comment: "x".repeat(501) },
     ]) {

@@ -12,6 +12,7 @@ import profileRoutes from "./src/modules/profile/profile.routes.js";
 import leaderboardRoutes from "./src/routes/leaderboard.routes.js";
 import pointsRoutes from "./src/routes/points.routes.js";
 import feedbackRoutes from "./src/routes/feedback.routes.js";
+import adminUsersRoutes from "./src/routes/adminUsers.routes.js";
 import { getAuthConfig } from "./src/config/auth.config.js";
 import { getQrConfig } from "./src/config/qr.config.js";
 import {
@@ -54,6 +55,7 @@ app.use("/api/v1/profile", profileRoutes);
 app.use("/api/v1/leaderboards", leaderboardRoutes);
 app.use("/api/v1/points", pointsRoutes);
 app.use("/api/v1/feedback", feedbackRoutes);
+app.use("/api/v1/admin/users", adminUsersRoutes);
 
 app.use(notFound);
 

@@ -174,7 +174,11 @@ export function createLeaderboardService({
       userId = null,
     } = {}) {
       const db = await getDb();
-      const student = { role: "STUDENT", isActive: true, deletedAt: null };
+      const student = {
+        role: { in: ["STUDENT", "ORGANIZER"] },
+        isActive: true,
+        deletedAt: null,
+      };
 
       // One snapshot, so a result revision can't land between the two reads.
       const [sums, reversals] = await db.$transaction(
