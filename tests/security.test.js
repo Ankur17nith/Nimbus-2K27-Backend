@@ -77,5 +77,6 @@ describe("security.middleware", () => {
     assert.equal(nextPreflight, false);
     assert.equal(preflightRes.statusCode, 204);
     assert.equal(preflightRes.ended, true);
+    assert.ok(preflightRes.headers["Access-Control-Allow-Methods"].split(",").includes("PUT"));
   });
 });

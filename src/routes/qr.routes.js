@@ -7,6 +7,7 @@ import {
   scanUserRateLimiter,
 } from "../middleware/rateLimit.middleware.js";
 import {
+  exportEventAttendanceCsv,
   getActiveSession,
   getAttendanceCount,
   getCode,
@@ -49,6 +50,12 @@ router.get(
   getAttendanceCount
 );
 router.get("/events/:eventId/attendance", requireAuth, getEventAttendees);
+router.get(
+  "/events/:eventId/attendance/export",
+  requireAuth,
+  presenterSessionRateLimiter,
+  exportEventAttendanceCsv
+);
 
 router.get(
   "/qr-sessions/:sessionId/code",

@@ -135,6 +135,24 @@ export function createQrController({
     }),
 
     /**
+     * GET /api/v1/events/:eventId/attendance/export
+     * Exports every attendee joined with optional feedback as a CSV download.
+     */
+    exportEventAttendanceCsv: handle(async (req, res) => {
+      const actor = requireUser(req);
+      const eventId = validateUuidParam(req.params?.eventId, "eventId");
+      const { filename, csv } = await qrService.exportEventAttendanceCsv(
+        eventId,
+        actor
+      );
+
+      noStore(res);
+      res.set("Content-Type", "text/csv; charset=utf-8");
+      res.set("Content-Disposition", `attachment; filename="${filename}"`);
+      res.status(200).send(csv);
+    }),
+
+    /**
      * POST /api/v1/attendance/scan   body: { "payload": "<scanned QR text>", "deviceId"?: "..." }
      * Student identity comes from req.user, never from the body.
      */
@@ -208,5 +226,6 @@ export const getCode = defaultController.getCode;
 export const revokeSession = defaultController.revokeSession;
 export const getAttendanceCount = defaultController.getAttendanceCount;
 export const getEventAttendees = defaultController.getEventAttendees;
+export const exportEventAttendanceCsv = defaultController.exportEventAttendanceCsv;
 export const scan = defaultController.scan;
 export const renderQr = defaultController.renderQr;

@@ -161,3 +161,12 @@ export const presenterSessionRateLimiter = createRateLimiter({
       : `qr:session:ip:${getClientIp(req)}`,
   message: "Too many session management requests. Please wait a moment.",
 });
+
+/** Feedback submission and pending-list throttle. */
+export const feedbackRateLimiter = createRateLimiter({
+  windowMs: 60_000,
+  max: 30,
+  keyGenerator: (req) =>
+    req.user?.id ? `feedback:${req.user.id}` : `feedback:ip:${getClientIp(req)}`,
+  message: "Too many feedback requests. Please wait a minute.",
+});

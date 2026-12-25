@@ -123,6 +123,14 @@ describe("events.validator", () => {
       () => validateListEventsQuery({ cursor: "not-valid-base64-json" }),
       (err) => err instanceof HttpError && err.statusCode === 400
     );
+    assert.throws(
+      () => validateListEventsQuery({ from: "2026-12-21T10:00:00" }),
+      (err) => err instanceof HttpError && err.statusCode === 400
+    );
+    assert.throws(
+      () => validateListEventsQuery({ to: "200000-01-01T00:00:00Z" }),
+      (err) => err instanceof HttpError && err.statusCode === 400
+    );
 
     const encoded = encodeCursor({ startTime: FIXED_NOW, id: EVENT_ID_1 });
     const decoded = decodeCursor(encoded);

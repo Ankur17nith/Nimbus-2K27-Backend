@@ -1,3 +1,5 @@
+import { issueDeviceToken, isDeviceTokenValid } from "../src/utils/deviceToken.js";
+import { validateVerifyEmailBody } from "../src/validators/auth.validator.js";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 
@@ -179,8 +181,8 @@ describe("password hashing", () => {
 describe("reserved admin emails (config)", () => {
   it("collects POINTS_ADMIN_EMAIL and ADMIN_EMAIL, lower-cased, ignoring blanks", () => {
     assert.deepEqual(CONFIG.reservedEmails, [ADMIN_EMAIL, "owner@example.com"]);
-    assert.deepEqual(loadAuthConfig({}).reservedEmails, []);
-    assert.deepEqual(loadAuthConfig({ ADMIN_EMAIL: "  " }).reservedEmails, []);
+    assert.deepEqual(loadAuthConfig({ NODE_ENV: "test" }).reservedEmails, []);
+    assert.deepEqual(loadAuthConfig({ NODE_ENV: "test", ADMIN_EMAIL: "  " }).reservedEmails, []);
   });
 });
 
@@ -234,7 +236,7 @@ describe("auth.service: email register + login", () => {
     const input = { email: "a@b.co", password: "longenough1", name: "A" };
     await service.registerWithEmail(input);
     const code = sent[0].code;
-    const wrongCode = code === "000000" ? "111111" : "000000";
+    const wrongCode = code === "AAAAAAAA" ? "BBBBBBBB" : "AAAAAAAA";
     for (let i = 0; i < 5; i++) {
       await assert.rejects(service.verifyEmail({ ...input, code: wrongCode }), is(400, "INVALID_CODE"));
     }
@@ -403,7 +405,7 @@ describe("auth.service: email register + login", () => {
     await service.forgotPassword({ email: "a@b.co" });
     await new Promise((r) => setTimeout(r, 20));
     const resetCode = sent.at(-1).code;
-    const wrongCode = resetCode === "000000" ? "111111" : "000000";
+    const wrongCode = resetCode === "AAAAAAAA" ? "BBBBBBBB" : "AAAAAAAA";
 
     for (let i = 0; i < 5; i++) {
       await assert.rejects(
@@ -545,6 +547,26 @@ describe("auth routes", () => {
     const src = await readFile(new URL("../src/routes/auth.routes.js", import.meta.url), "utf8");
     assert.match(src, /router\.post\("\/register", authRateLimiter, register\)/);
     assert.match(src, /router\.post\("\/login", authRateLimiter, emailLoginRateLimiter, login\)/);
+    assert.match(src, /router\.post\("\/refresh", refreshRateLimiter, refresh\)/);
     assert.match(src, /router\.post\("\/google"/);
+  });
+});
+
+describe("lockout resistance", () => {
+  const SECRET = "s".repeat(48);
+
+  it("accepts a device token only for its own email, until it expires", () => {
+    const token = issueDeviceToken("Owner@b.co", SECRET, T0);
+    assert.ok(isDeviceTokenValid(token, "owner@b.co", SECRET, T0));
+    assert.ok(!isDeviceTokenValid(token, "other@b.co", SECRET, T0));
+    assert.ok(!isDeviceTokenValid(token, "owner@b.co", "x".repeat(48), T0));
+    assert.ok(!isDeviceTokenValid(token, "owner@b.co", SECRET, new Date(T0.getTime() + 181 * 864e5)));
+    assert.ok(!isDeviceTokenValid("junk", "owner@b.co", SECRET, T0));
+  });
+
+  it("reads codes regardless of case, spaces and hyphens, and rejects 6 digits", () => {
+    const body = { email: "a@b.co", password: "longenough1" };
+    assert.equal(validateVerifyEmailBody({ ...body, code: "abcd-2345" }).code, "ABCD2345");
+    assert.throws(() => validateVerifyEmailBody({ ...body, code: "123456" }));
   });
 });

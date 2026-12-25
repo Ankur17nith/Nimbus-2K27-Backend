@@ -15,6 +15,9 @@ import {
   validateLeaderboardQuery,
 } from "../src/services/leaderboard.service.js";
 import { createLeaderboardController } from "../src/controllers/leaderboard.controller.js";
+import { validateMoveClubBody } from "../src/validators/leaderboard.validator.js";
+import { validateAttendanceListQuery } from "../src/validators/qr.validator.js";
+import { validatePointsHistoryQuery } from "../src/validators/points.validator.js";
 import { HttpError } from "../src/utils/httpError.js";
 
 const SECRET = "test-secret-test-secret-test-secret-1234";
@@ -24,6 +27,8 @@ const CONFIG = loadQrConfig({
   QR_SIGNING_SECRET: SECRET,
   QR_ROTATION_SECONDS: "20",
   QR_GRACE_SECONDS: "5",
+  // Most cases here scan without a device; the default is covered in qr.config tests.
+  QR_REQUIRE_DEVICE_ID: "false",
 });
 
 const EVENT_ID = "11111111-1111-4111-8111-111111111111";
@@ -203,7 +208,9 @@ function makeFullFakeDb({ eventPoints = 50 } = {}) {
         return list.slice(skip, skip + take).map((a) => ({
           ...a,
           user: users.get(a.userId),
-          points: ledger.filter((l) => l.attendanceId === a.id && l.reason === "ATTENDANCE"),
+          points: ledger
+            .filter((l) => l.attendanceId === a.id && l.reason === "ATTENDANCE")
+            .map((l) => ({ ...l, reversedBy: ledger.find((r) => r.reversesEntryId === l.id) ?? null })),
         }));
       },
       async create({ data }) {
@@ -256,6 +263,15 @@ function makeFullFakeDb({ eventPoints = 50 } = {}) {
             if (where.userId && l.userId !== where.userId) return false;
             if (where.eventId && l.eventId !== where.eventId) return false;
             if (where.reason && l.reason !== where.reason) return false;
+            if (
+              where.OR &&
+              !where.OR.some((c) =>
+                c.reason
+                  ? l.reason === c.reason
+                  : ledger.find((o) => o.id === l.reversesEntryId)?.reason === c.reversesEntry.is.reason
+              )
+            )
+              return false;
             return true;
           })
           .reduce((acc, l) => acc + l.amount, 0);
@@ -425,6 +441,25 @@ describe("points + device guard + live count + records integration", () => {
     assert.equal(records.items.length, 1);
     assert.equal(records.items[0].user.name, "Alice");
     assert.equal(records.items[0].pointsAwarded, 15);
+
+    // Reversing Alice's award removes it from her row and from the event total.
+    const award = db._store.ledger[0];
+    db._store.ledger.push({
+      ...award,
+      id: "pts-reversal",
+      reason: "REVERSAL",
+      amount: -award.amount,
+      reversesEntryId: award.id,
+      idempotencyKey: null,
+    });
+    const after = await qr.getEventAttendees(
+      EVENT_ID,
+      { id: ORGANIZER_ID, role: "ORGANIZER" },
+      { limit: 10, offset: 0, search: "23BCS001" }
+    );
+    assert.equal(after.summary.totalPointsAwarded, 15);
+    assert.equal(after.items[0].pointsAwarded, 0);
+    assert.equal("points" in after.event, false);
   });
 
   it("controller scan forwards deviceId only when provided", async () => {
@@ -709,6 +744,36 @@ describe("leaderboard.service & controller (clubs have no points)", () => {
     assert.ok(boardAfterReadd.items.some((c) => c.id === CLUB_1 && c.rank === 3));
   });
 
+  it("locks the club ranking before every change", async () => {
+    const calls = [];
+    const stop = new Error("stop after first read");
+    const read = async () => {
+      calls.push("read");
+      throw stop;
+    };
+    const tx = {
+      async $executeRaw() {
+        calls.push("lock");
+      },
+      club: { findUnique: read, findMany: read },
+    };
+    const service = createLeaderboardService({
+      getDb: async () => ({ $transaction: (fn) => fn(tx) }),
+    });
+    const admin = { id: STUDENT_1, role: "ADMIN" };
+
+    for (const change of [
+      () => service.addClub({ name: "AI Club" }, admin),
+      () => service.removeClub(CLUB_1, {}, admin),
+      () => service.moveClub(CLUB_1, { direction: "up" }, admin),
+      () => service.reorderClubs({ orderedClubIds: [CLUB_1, CLUB_2] }, admin),
+    ]) {
+      calls.length = 0;
+      await assert.rejects(change(), stop);
+      assert.deepEqual(calls, ["lock", "read"]);
+    }
+  });
+
   it("enforces 401/403 on leaderboard write endpoints, protects the students route", async () => {
     const { readFile } = await import("node:fs/promises");
     const { requireAuth, requireRole } = await import("../src/middleware/auth.middleware.js");
@@ -778,6 +843,26 @@ describe("leaderboard.service & controller (clubs have no points)", () => {
   it("validates query params and controller responses", async () => {
     assert.throws(() => validateLeaderboardQuery({ limit: "0" }), HttpError);
     assert.throws(() => validateLeaderboardQuery({ offset: "-1" }), HttpError);
+    assert.throws(() => validateLeaderboardQuery({ offset: "1e30" }), HttpError);
+    assert.throws(() => validateAttendanceListQuery({ offset: "1e30" }), HttpError);
+    assert.throws(() => validatePointsHistoryQuery({ offset: "1e30" }), HttpError);
+    assert.throws(() => validateMoveClubBody({ position: 1e30 }), HttpError);
+
+    // Student leaderboard includes promoted organizers (excludes admins)
+    let capturedRoleFilter = null;
+    const lbSvc = createLeaderboardService({
+      getDb: async () => ({
+        $transaction: async (fn) => fn({
+          pointsLedger: {
+            groupBy: async ({ where }) => { capturedRoleFilter = where.user.role; return []; },
+            findMany: async () => [],
+          },
+        }),
+        user: { findMany: async () => [] },
+      }),
+    });
+    await lbSvc.getStudentsLeaderboard();
+    assert.deepEqual(capturedRoleFilter, { in: ["STUDENT", "ORGANIZER"] });
 
     const controller = createLeaderboardController({
       async getClubsLeaderboard(opts) {

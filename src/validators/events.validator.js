@@ -15,6 +15,46 @@ export const DEFAULT_EVENTS_LIMIT = 20;
 export const MAX_EVENTS_LIMIT = 50;
 const MAX_SEARCH_LENGTH = 100;
 const MAX_TYPE_LENGTH = 60;
+const MIN_ISO_YEAR = 1970;
+const MAX_ISO_YEAR = 9999;
+const ISO_WITH_TZ_REGEX =
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(Z|[+-](?:0\d|1\d|2[0-3]):?[0-5]\d)$/;
+
+/**
+ * Parses a strict ISO-8601 timestamp that requires an explicit timezone (Z or +/-HH:MM)
+ * and a bounded calendar year (1970-9999).
+ * @param {string} raw
+ * @returns {Date | null}
+ */
+export function parseIsoTimestampWithTimezone(raw) {
+  const trimmed = raw.trim();
+  const match = ISO_WITH_TZ_REGEX.exec(trimmed);
+  if (!match) return null;
+
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = match[6] === undefined ? 0 : Number(match[6]);
+
+  if (year < MIN_ISO_YEAR || year > MAX_ISO_YEAR) return null;
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+  if (hour > 23 || minute > 59 || second > 59) return null;
+
+  const check = new Date(Date.UTC(year, month - 1, day));
+  if (
+    check.getUTCFullYear() !== year ||
+    check.getUTCMonth() !== month - 1 ||
+    check.getUTCDate() !== day
+  ) {
+    return null;
+  }
+
+  const parsed = new Date(trimmed);
+  if (Number.isNaN(parsed.getTime())) return null;
+  return parsed;
+}
 
 /**
  * Checks whether a string is a valid UUID.
@@ -72,8 +112,8 @@ export function decodeCursor(cursor) {
       throw new Error("Malformed cursor payload");
     }
 
-    const startTime = new Date(parsed.s);
-    if (Number.isNaN(startTime.getTime())) {
+    const startTime = parseIsoTimestampWithTimezone(parsed.s);
+    if (!startTime) {
       throw new Error("Invalid cursor timestamp");
     }
 
@@ -114,9 +154,12 @@ function parseOptionalIsoDate(value, fieldName) {
   if (typeof value !== "string") {
     throw new HttpError(400, `Invalid ${fieldName}: expected an ISO-8601 timestamp`);
   }
-  const parsed = new Date(value.trim());
-  if (Number.isNaN(parsed.getTime())) {
-    throw new HttpError(400, `Invalid ${fieldName}: expected an ISO-8601 timestamp`);
+  const parsed = parseIsoTimestampWithTimezone(value);
+  if (!parsed) {
+    throw new HttpError(
+      400,
+      `Invalid ${fieldName}: expected a valid ISO-8601 timestamp with timezone (e.g. Z or +05:30)`
+    );
   }
   return parsed;
 }

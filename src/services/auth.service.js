@@ -5,12 +5,18 @@ import {
   generateRefreshToken,
   hashRefreshToken,
   signAccessToken,
+  verifyFirebaseIdToken,
   verifyGoogleIdToken,
 } from "../utils/jwt.js";
 import { burnPasswordCheck, hashPassword, verifyPassword } from "../utils/password.js";
 import { sendCodeEmail } from "../utils/mailer.js";
+import { issueDeviceToken } from "../utils/deviceToken.js";
 
-const CODE_TTL_MS = 10 * 60_000;
+// The TTL must not be shorter than the send window: once the hourly sends are used up
+// (by anyone), the owner still holds a working code in their inbox.
+const CODE_TTL_MS = 60 * 60_000;
+const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // no 0/O or 1/I
+const CODE_LENGTH = 8;
 const CODE_COOLDOWN_MS = 60_000;
 const CODE_WINDOW_MS = 60 * 60_000;
 const CODE_MAX_SENDS = 5;
@@ -54,6 +60,16 @@ const GOOGLE_FAILURE_MAP = Object.freeze({
     403,
     "DISALLOWED_EMAIL_DOMAIN",
     "This email domain is not allowed to sign in",
+  ],
+  DISALLOWED_PROVIDER: [
+    403,
+    "DISALLOWED_AUTH_PROVIDER",
+    "This sign-in provider is not allowed on this endpoint",
+  ],
+  NOT_YET_VALID: [
+    401,
+    "INVALID_GOOGLE_TOKEN",
+    "Google ID token is not valid yet",
   ],
 });
 
@@ -102,6 +118,7 @@ export function createAuthService({
   now = () => new Date(),
   getConfig = getAuthConfig,
   verifyGoogleToken = verifyGoogleIdToken,
+  verifyFirebaseToken = verifyFirebaseIdToken,
   sendCode = sendCodeEmail,
 } = {}) {
   const invalidCode = () => new AuthError(400, "INVALID_CODE", "Invalid or expired code");
@@ -117,10 +134,20 @@ export function createAuthService({
     return bucket;
   }
 
-  function recordFailedGuess(key, codeHash, expiresAt, purpose) {
-    if (guessBuckets.size > 10_000) guessBuckets.clear();
+  function recordFailedGuess(key, codeHash, expiresAt, purpose, currentTime) {
+    if (guessBuckets.size > 10_000) {
+      for (const [k, b] of guessBuckets.entries()) {
+        if (b.expiresAt <= currentTime) guessBuckets.delete(k);
+      }
+      // If still oversized after pruning expired entries, drop oldest entries only.
+      while (guessBuckets.size > 10_000) {
+        const oldestKey = guessBuckets.keys().next().value;
+        guessBuckets.delete(oldestKey);
+      }
+    }
     const prev = guessBuckets.get(key);
     const count = prev && prev.codeHash === codeHash ? prev.count + 1 : 1;
+    guessBuckets.delete(key);
     guessBuckets.set(key, { codeHash, count, expiresAt });
     if (count >= CODE_MAX_ATTEMPTS && purpose === "reset") {
       console.warn(`Password reset attempts limit reached for ${key}`);
@@ -134,7 +161,10 @@ export function createAuthService({
     const cooldownCutoff = new Date(currentTime.getTime() - CODE_COOLDOWN_MS);
     const windowCutoff = new Date(currentTime.getTime() - CODE_WINDOW_MS);
 
-    const code = String(randomInt(0, 1_000_000)).padStart(6, "0");
+    const code = Array.from(
+      { length: CODE_LENGTH },
+      () => CODE_ALPHABET[randomInt(CODE_ALPHABET.length)]
+    ).join("");
     const codeHash = hashCode(user.id, purpose, code);
     const expiresAt = new Date(currentTime.getTime() + CODE_TTL_MS);
 
@@ -249,7 +279,7 @@ export function createAuthService({
       data: { expiresAt: currentTime },
     });
     if (used.count === 0) {
-      recordFailedGuess(bucketKey, row.codeHash, row.expiresAt, purpose);
+      recordFailedGuess(bucketKey, row.codeHash, row.expiresAt, purpose, currentTime);
       throw invalidCode();
     }
     guessBuckets.delete(bucketKey);
@@ -299,6 +329,8 @@ export function createAuthService({
       refreshToken: result.refresh.token,
       refreshExpiresAt: result.refreshExpiresAt.toISOString(),
       isNewUser,
+      // Send back as the x-nimbus-device-token header on later sign-ins.
+      deviceToken: issueDeviceToken(result.user.email, getConfig().accessSecret, now()),
       user: formatAuthUser(result.user),
     };
   }
@@ -322,7 +354,8 @@ export function createAuthService({
      */
     async loginWithGoogle({ idToken, loginAs = "student", userAgent = null }) {
       const config = getConfig();
-      if (config.googleClientIds.length === 0) {
+      const useFirebase = Boolean(config.firebaseProjectId);
+      if (!useFirebase && config.googleClientIds.length === 0) {
         throw new AuthError(
           503,
           "GOOGLE_AUTH_NOT_CONFIGURED",
@@ -331,11 +364,17 @@ export function createAuthService({
       }
 
       const currentTime = now();
-      const verified = await verifyGoogleToken(idToken, {
-        clientIds: config.googleClientIds,
-        allowedEmailDomains: config.allowedEmailDomains,
-        nowMs: currentTime.getTime(),
-      });
+      const verified = useFirebase
+        ? await verifyFirebaseToken(idToken, {
+            projectId: config.firebaseProjectId,
+            allowedEmailDomains: config.allowedEmailDomains,
+            nowMs: currentTime.getTime(),
+          })
+        : await verifyGoogleToken(idToken, {
+            clientIds: config.googleClientIds,
+            allowedEmailDomains: config.allowedEmailDomains,
+            nowMs: currentTime.getTime(),
+          });
 
       if (!verified.ok) {
         const mapped = GOOGLE_FAILURE_MAP[verified.reason] ?? [
@@ -470,16 +509,7 @@ export function createAuthService({
         return { user, access, refresh, refreshExpiresAt, isNewUser };
       });
 
-      return {
-        tokenType: "Bearer",
-        accessToken: result.access.token,
-        expiresIn: result.access.expiresIn,
-        expiresAt: result.access.expiresAt.toISOString(),
-        refreshToken: result.refresh.token,
-        refreshExpiresAt: result.refreshExpiresAt.toISOString(),
-        isNewUser: result.isNewUser,
-        user: formatAuthUser(result.user),
-      };
+      return sessionResponse(result, result.isNewUser);
     },
 
     /**
@@ -563,9 +593,8 @@ export function createAuthService({
       if (!found || found.emailVerified || !found.isActive || found.deletedAt !== null) {
         throw invalidCode();
       }
-      await consumeCode(db, found.id, "verify", code, currentTime, clientIp);
-
       const result = await db.$transaction(async (tx) => {
+        await consumeCode(tx, found.id, "verify", code, currentTime, clientIp);
         const user = await tx.user.update({
           where: { id: found.id },
           data: {
@@ -612,9 +641,8 @@ export function createAuthService({
       const db = await getDb();
       const user = await db.user.findUnique({ where: { email }, select: USER_AUTH_SELECT });
       if (!user || !user.isActive || user.deletedAt !== null) throw invalidCode();
-      await consumeCode(db, user.id, "reset", code, currentTime, clientIp);
-
       await db.$transaction(async (tx) => {
+        await consumeCode(tx, user.id, "reset", code, currentTime, clientIp);
         // Receiving the code proves ownership of the address.
         await tx.user.update({
           where: { id: user.id },
@@ -625,7 +653,11 @@ export function createAuthService({
           data: { revokedAt: currentTime },
         });
       });
-      return { passwordReset: true };
+      return {
+        passwordReset: true,
+        // The code proved ownership, so this device can sign in even during an attack.
+        deviceToken: issueDeviceToken(user.email, getConfig().accessSecret, currentTime),
+      };
     },
 
     /** Ends every other session and returns a fresh one for this device. */
@@ -833,9 +865,16 @@ export function createAuthService({
       const db = await getDb();
       const currentTime = now();
 
-      const res = await db.refreshToken.updateMany({
-        where: { userId, revokedAt: null },
-        data: { revokedAt: currentTime },
+      const res = await db.$transaction(async (tx) => {
+        // Raising the version rejects every access token already issued.
+        await tx.user.update({
+          where: { id: userId },
+          data: { tokenVersion: { increment: 1 } },
+        });
+        return tx.refreshToken.updateMany({
+          where: { userId, revokedAt: null },
+          data: { revokedAt: currentTime },
+        });
       });
 
       return { loggedOut: true, revokedSessions: res.count };

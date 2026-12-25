@@ -35,6 +35,8 @@ const CONFIG = loadQrConfig({
   QR_SIGNING_SECRET: SECRET,
   QR_ROTATION_SECONDS: "20",
   QR_GRACE_SECONDS: "5",
+  // Most cases here scan without a device; the default is covered in qr.config tests.
+  QR_REQUIRE_DEVICE_ID: "false",
 });
 
 const EVENT_ID = "11111111-1111-4111-8111-111111111111";
@@ -351,6 +353,8 @@ describe("qr.config", () => {
     assert.equal(cfg.graceSeconds, 5);
     assert.equal(cfg.rotationMs, 10_000);
     assert.equal(cfg.graceMs, 5_000);
+    assert.equal(cfg.requireDeviceId, true);
+    assert.equal(loadQrConfig({ ...base, QR_REQUIRE_DEVICE_ID: "false" }).requireDeviceId, false);
   });
 
   it("accepts overrides", () => {
@@ -467,9 +471,15 @@ describe("qr.service: starting a session", () => {
 
   it("canManageEvent covers the three roles", () => {
     assert.equal(canManageEvent({ id: "x", role: "admin" }, { createdById: "y" }), true);
-    assert.equal(canManageEvent({ id: "x" }, { createdById: "x" }), true);
-    assert.equal(canManageEvent({ id: "x" }, { createdById: "y", organizers: [{}] }), true);
-    assert.equal(canManageEvent({ id: "x" }, { createdById: "y", organizers: [] }), false);
+    const org = { id: "x", role: "ORGANIZER" };
+    assert.equal(canManageEvent(org, { createdById: "x" }), true);
+    assert.equal(canManageEvent(org, { createdById: "y", organizers: [{}] }), true);
+    assert.equal(canManageEvent(org, { createdById: "y", organizers: [] }), false);
+
+    // A demoted creator or assigned organizer loses access.
+    const demoted = { id: "x", role: "STUDENT" };
+    assert.equal(canManageEvent(demoted, { createdById: "x" }), false);
+    assert.equal(canManageEvent(demoted, { createdById: "y", organizers: [{}] }), false);
   });
 });
 

@@ -15,7 +15,25 @@ const { prisma } = await import("../../lib/prisma.js");
 
 const RANDOM_UUID = "00000000-0000-4000-8000-000000000001";
 
+// The database NAME must be a test one ("nimbus_test"). Matching the whole URL is not
+// enough: a password or host that contains "test" would pass.
+function assertTestDatabase() {
+    let name = "";
+    try {
+        name = new URL(process.env.DATABASE_URL ?? "").pathname.slice(1);
+    } catch {
+        // An unparsable URL is treated as unsafe.
+    }
+    if (!/(^|[_-])test($|[_-])/i.test(name)) {
+        throw new Error(
+            "Refusing to run tests: DATABASE_URL must point to a test database (.env.test)"
+        );
+    }
+}
+
 async function cleanDatabase() {
+    // Checked here because Vitest still runs afterAll when beforeAll fails.
+    assertTestDatabase();
     // Delete in FK-safe order (no triggers, explicit Restrict FKs).
     await prisma.pointsLedger.deleteMany();
     await prisma.attendance.deleteMany();
@@ -47,11 +65,7 @@ async function createUser(overrides = {}) {
 
 describe("Member 4 — Profile & Club Memberships API", () => {
     beforeAll(async () => {
-        if (!process.env.DATABASE_URL?.includes("test")) {
-            throw new Error(
-                "Refusing to run tests: DATABASE_URL must point to a test database (.env.test)"
-            );
-        }
+        assertTestDatabase();
         await prisma.$connect();
     });
 
@@ -375,6 +389,14 @@ describe("Member 4 — Profile & Club Memberships API", () => {
             expect(res.status).toBe(409);
             expect(res.body.success).toBe(false);
             expect(res.body.errors?.[0]?.field).toBe("rollNumber");
+
+            const lowerRes = await request(app)
+                .patch("/api/v1/profile/me")
+                .set("x-dev-user-id", userB.id)
+                .send({ rollNumber: "24bcs099" });
+
+            expect(lowerRes.status).toBe(409);
+            expect(lowerRes.body.errors?.[0]?.field).toBe("rollNumber");
         });
 
         it("rejects empty body, invalid values, and unknown fields with 400", async () => {
@@ -549,5 +571,45 @@ describe("Member 4 — Profile & Club Memberships API", () => {
             });
             expect(gdg.joinedAt).toBeTruthy();
         });
+    });
+});
+
+describe("Verified students cannot change their roll number", () => {
+    const patch = (user, body) =>
+        request(app).patch("/api/v1/profile/me").set("x-dev-user-id", user.id).send(body);
+    const make = async (verificationStatus, rollNumber) => {
+        const user = await createUser();
+        await prisma.studentProfile.create({
+            data: { userId: user.id, rollNumber, department: "CSE", yearOfStudy: 2, verificationStatus },
+        });
+        return user;
+    };
+    const row = (user) => prisma.studentProfile.findUnique({ where: { userId: user.id } });
+
+    it("rejects a new roll number with 409 and changes nothing", async () => {
+        const user = await make("VERIFIED", "24LOCK001");
+        const res = await patch(user, { rollNumber: "24LOCK999", yearOfStudy: 3 });
+        expect(res.status).toBe(409);
+        expect(await row(user)).toMatchObject({ rollNumber: "24LOCK001", yearOfStudy: 2, verificationStatus: "VERIFIED" });
+    });
+
+    it("also rejects setting one on a verified profile that has none", async () => {
+        const user = await make("VERIFIED", null);
+        expect((await patch(user, { rollNumber: "24LOCK002" })).status).toBe(409);
+        expect((await row(user)).rollNumber).toBeNull();
+    });
+
+    it("allows the unchanged roll number and other fields", async () => {
+        const user = await make("VERIFIED", "24LOCK003");
+        const res = await patch(user, { rollNumber: " 24LOCK003 ", yearOfStudy: 3 });
+        expect(res.status).toBe(200);
+        expect(await row(user)).toMatchObject({ yearOfStudy: 3, verificationStatus: "VERIFIED" });
+    });
+
+    it("still lets unverified and pending students correct it", async () => {
+        for (const [status, roll] of [["UNVERIFIED", "24LOCK004"], ["PENDING", "24LOCK005"]]) {
+            const user = await make(status, roll);
+            expect((await patch(user, { rollNumber: `${roll}X` })).status).toBe(200);
+        }
     });
 });

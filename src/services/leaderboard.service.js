@@ -80,6 +80,17 @@ function formatAuditEntry(row) {
 }
 
 /**
+ * Makes club ranking changes run one at a time. The lock is released when the
+ * transaction ends. Must be the first statement, so later reads see the previous
+ * change. (Skipped for test doubles without raw SQL.)
+ */
+async function lockClubRanking(tx) {
+  if (tx.$executeRaw) {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('club-leaderboard'))`;
+  }
+}
+
+/**
  * Creates the leaderboard service (students by points, clubs by admin order).
  * Club points are not stored, returned, or editable — even by admins.
  * @param {{ getDb?: () => Promise<any>, now?: () => Date }} [deps]
@@ -163,7 +174,11 @@ export function createLeaderboardService({
       userId = null,
     } = {}) {
       const db = await getDb();
-      const student = { role: "STUDENT", isActive: true, deletedAt: null };
+      const student = {
+        role: { in: ["STUDENT", "ORGANIZER"] },
+        isActive: true,
+        deletedAt: null,
+      };
 
       // One snapshot, so a result revision can't land between the two reads.
       const [sums, reversals] = await db.$transaction(
@@ -295,15 +310,16 @@ export function createLeaderboardService({
 
       const db = await getDb();
 
-      const existing = await db.club.findUnique({
-        where: { name: input.name },
-        select: { id: true, isActive: true, deletedAt: true },
-      });
-      if (existing && existing.isActive && existing.deletedAt === null) {
-        throw new HttpError(409, `Club '${input.name}' already exists`);
-      }
-
       const result = await db.$transaction(async (tx) => {
+        await lockClubRanking(tx);
+        const existing = await tx.club.findUnique({
+          where: { name: input.name },
+          select: { id: true, isActive: true, deletedAt: true },
+        });
+        if (existing && existing.isActive && existing.deletedAt === null) {
+          throw new HttpError(409, `Club '${input.name}' already exists`);
+        }
+
         const activeClubs = await loadOrderedActiveClubs(tx);
         const nextOrder = activeClubs.length;
         const clubSelect = {
@@ -377,17 +393,18 @@ export function createLeaderboardService({
       requireAdminActor(actor);
       const db = await getDb();
 
-      const club = await db.club.findUnique({
-        where: { id: clubId },
-        select: { id: true, name: true, tieBreakOrder: true, isActive: true, deletedAt: true },
-      });
-      if (!club || !club.isActive || club.deletedAt !== null) {
-        throw new HttpError(404, "Club not found");
-      }
-
       const currentTime = now();
 
       const audit = await db.$transaction(async (tx) => {
+        await lockClubRanking(tx);
+        const club = await tx.club.findUnique({
+          where: { id: clubId },
+          select: { id: true, name: true, tieBreakOrder: true, isActive: true, deletedAt: true },
+        });
+        if (!club || !club.isActive || club.deletedAt !== null) {
+          throw new HttpError(404, "Club not found");
+        }
+
         await tx.club.update({
           where: { id: clubId },
           data: {
@@ -448,6 +465,7 @@ export function createLeaderboardService({
       const db = await getDb();
 
       const result = await db.$transaction(async (tx) => {
+        await lockClubRanking(tx);
         const ordered = await loadOrderedActiveClubs(tx);
         const currentIndex = ordered.findIndex((c) => c.id === clubId);
         if (currentIndex === -1) {
@@ -502,6 +520,7 @@ export function createLeaderboardService({
       const db = await getDb();
 
       const result = await db.$transaction(async (tx) => {
+        await lockClubRanking(tx);
         const activeClubs = await loadOrderedActiveClubs(tx);
         const byId = new Map(activeClubs.map((c) => [c.id, c]));
         for (const id of orderedClubIds) {

@@ -13,9 +13,14 @@ const errorHandler = (err, req, res, next) => {
         console.error(err.stack);
     }
 
+    const code = isInvalidJson
+        ? "INVALID_JSON"
+        : err.statusCode && typeof err.code === "string"
+            ? err.code
+            : undefined;
     const payload = {
         success: false,
-        ...(err.statusCode && typeof err.code === "string" ? { code: err.code } : {}),
+        ...(code ? { code } : {}),
         message,
     };
 

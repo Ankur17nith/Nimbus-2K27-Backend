@@ -27,7 +27,7 @@ Owns the backend data behind the Flutter **Profile** tab:
 ## Authentication & Authorization Rule
 
 - All `/me` endpoints derive the target user **strictly from `req.user.id`** — never from request body, query params, or URL params.
-- `src/middleware/auth.middleware.js` is a **dev/test-only placeholder** (reads `x-dev-user-id` and optional `x-dev-user-role`, hard-disabled when `NODE_ENV === "production"`). Member 3 will replace it while keeping the contract:
+- `src/middleware/auth.middleware.js` verifies HS256 Bearer JWTs against the database (`isActive`, `deletedAt`, `tokenVersion`, and live `role`). For local development/tests, optional `x-dev-user-id` / `x-dev-user-role` headers work only when `ALLOW_DEV_AUTH_HEADERS=true` and `NODE_ENV !== "production"`. Contract:
   ```js
   req.user = { id: string /* UUID */, role: "STUDENT" | "ORGANIZER" | "ADMIN" }
   ```
@@ -123,7 +123,7 @@ Creates the `StudentProfile` row on first update (atomic upsert inside `prisma.$
 **Allowed fields (whitelist):**
 | Field | Rules (proposed) |
 | --- | --- |
-| `rollNumber` | string, trimmed, non-empty, max length `32`, unique (`409` on conflict) |
+| `rollNumber` | string, trimmed, non-empty, max length `32`, unique (`409` on conflict). Locked once `verificationStatus` is `VERIFIED` (`409`) |
 | `department` | string, trimmed, non-empty, max length `100` |
 | `yearOfStudy` | integer, `1` to `6` (DB CHECK constraint currently allows `1..8`) |
 

@@ -174,6 +174,75 @@ describe("adminEvents.validator", () => {
     assert.deepEqual(validateAssignOrganizerBody({ userId: ASSIGNED_ID }), {
       userId: ASSIGNED_ID,
     });
+
+    // Requires explicit timezone offset (Z or +/-HH:MM) and valid bounded year
+    assert.throws(
+      () =>
+        validateCreateEventBody({
+          title: "No TZ",
+          startTime: "2026-12-21T10:00:00",
+          endTime: "2026-12-21T12:00:00Z",
+        }),
+      HttpError
+    );
+    assert.throws(
+      () =>
+        validateCreateEventBody({
+          title: "Huge Year",
+          startTime: "200000-01-01T10:00:00Z",
+          endTime: "200000-01-01T12:00:00Z",
+        }),
+      HttpError
+    );
+    assert.throws(
+      () =>
+        validateCreateEventBody({
+          title: "Bad Calendar Date",
+          startTime: "2026-02-30T10:00:00Z",
+          endTime: "2026-03-01T12:00:00Z",
+        }),
+      HttpError
+    );
+    // Offset timestamps are accepted
+    const offsetEvent = validateCreateEventBody({
+      title: "IST Event",
+      startTime: "2026-12-21T15:30:00+05:30",
+      endTime: "2026-12-21T17:30:00+05:30",
+    });
+    assert.equal(offsetEvent.startTime.toISOString(), "2026-12-21T10:00:00.000Z");
+
+    // Impossible attendance windows (using default startTime/endTime when omitted)
+    assert.throws(
+      () =>
+        validateCreateEventBody({
+          title: "Opens After End",
+          startTime: "2026-12-21T10:00:00Z",
+          endTime: "2026-12-21T12:00:00Z",
+          attendanceOpensAt: "2026-12-21T13:00:00Z",
+        }),
+      HttpError
+    );
+    assert.throws(
+      () =>
+        validateCreateEventBody({
+          title: "Closes Before Start",
+          startTime: "2026-12-21T10:00:00Z",
+          endTime: "2026-12-21T12:00:00Z",
+          attendanceClosesAt: "2026-12-21T09:00:00Z",
+        }),
+      HttpError
+    );
+    assert.throws(
+      () =>
+        validateCreateEventBody({
+          title: "Zero Window",
+          startTime: "2026-12-21T10:00:00Z",
+          endTime: "2026-12-21T12:00:00Z",
+          attendanceOpensAt: "2026-12-21T10:30:00Z",
+          attendanceClosesAt: "2026-12-21T10:30:00Z",
+        }),
+      HttpError
+    );
   });
 });
 
@@ -219,15 +288,24 @@ describe("adminEvents.service", () => {
       (e) => e instanceof HttpError && e.statusCode === 403
     );
 
-    // Assign helper organizer -> now allowed to edit & publish
+    // Assign helper organizer -> now allowed to edit title & publish, but NOT pointTier or cancel
     await service.assignOrganizer(created.id, ASSIGNED_ID, org);
     const { event: updated } = await service.updateEvent(
       created.id,
-      { title: "Hack 2.0", pointTier: "FLAGSHIP" },
+      { title: "Hack 2.0" },
       assigned
     );
     assert.equal(updated.title, "Hack 2.0");
-    assert.equal(updated.pointTier, "flagship");
+    await assert.rejects(
+      service.updateEvent(created.id, { pointTier: "FLAGSHIP" }, assigned),
+      (e) => e instanceof HttpError && e.statusCode === 403
+    );
+    const { event: tierUpdated } = await service.updateEvent(
+      created.id,
+      { pointTier: "FLAGSHIP" },
+      org
+    );
+    assert.equal(tierUpdated.pointTier, "flagship");
 
     clockMs += 5000;
     const { event: published } = await service.publishEvent(created.id, org);
@@ -241,6 +319,11 @@ describe("adminEvents.service", () => {
       revokedAt: null,
       revokedById: null,
     });
+    // Assigned helper cannot cancel event (only creator or admin)
+    await assert.rejects(
+      service.cancelEvent(created.id, assigned),
+      (e) => e instanceof HttpError && e.statusCode === 403
+    );
     clockMs += 5000;
     const { event: cancelled } = await service.cancelEvent(created.id, {
       id: ADMIN_ID,
@@ -448,6 +531,96 @@ describe("adminEvents.service", () => {
         service.updateEvent(event.id, { startTime: new Date("2026-12-21T13:00:00.000Z") }, org),
         is(400)
       );
+      await assert.rejects(
+        service.updateEvent(event.id, { attendanceOpensAt: new Date("2026-12-21T12:30:00.000Z") }, org),
+        is(400)
+      );
+      await assert.rejects(
+        service.updateEvent(event.id, { attendanceClosesAt: new Date("2026-12-21T09:30:00.000Z") }, org),
+        is(400)
+      );
+    });
+
+    it("refuses moving a published event into the past", async () => {
+      const { db, service, event } = await setup();
+      await service.publishEvent(event.id, org);
+      await assert.rejects(
+        service.updateEvent(
+          event.id,
+          {
+            startTime: new Date("2026-12-21T08:00:00.000Z"),
+            endTime: new Date("2026-12-21T09:00:00.000Z"),
+          },
+          org
+        ),
+        is(409)
+      );
+      // Non-time edits remain allowed on published events
+      const renamed = await service.updateEvent(event.id, { title: "Still valid" }, org);
+      assert.equal(renamed.event.title, "Still valid");
+
+      // Admin END EVENT flow: setting endTime to ~now on an ongoing published event is allowed
+      const midEvent = createAdminEventsService({
+        getDb: async () => db,
+        now: () => new Date(T0 + 30 * 60_000),
+      });
+      const endNow = new Date(T0 + 30 * 60_000 - 5000);
+      const ended = await midEvent.updateEvent(event.id, { endTime: endNow }, org);
+      assert.equal(ended.event.endTime, endNow.toISOString());
+    });
+
+    it("cancelling an event reverses unreversed attendance and winner points once", async () => {
+      const { db, service, event } = await setup();
+      const createdReversals = [];
+      const awards = [
+        { id: "led-1", eventId: event.id, userId: STUDENT_ID, amount: 15, reason: "ATTENDANCE", reversedBy: null },
+        { id: "led-2", eventId: event.id, userId: STUDENT_ID, amount: 60, reason: "WINNER_BONUS", reversedBy: null },
+      ];
+      db.pointsLedger = {
+        async findMany() { return awards; },
+        async create({ data }) {
+          createdReversals.push(data);
+          return { id: `rev-${createdReversals.length}`, ...data };
+        },
+      };
+      await service.cancelEvent(event.id, org);
+      await service.cancelEvent(event.id, admin);
+      assert.equal(createdReversals.length, 2);
+      assert.deepEqual(
+        createdReversals.map((r) => [r.reversesEntryId, r.amount, r.reason]),
+        [
+          ["led-1", -15, "REVERSAL"],
+          ["led-2", -60, "REVERSAL"],
+        ]
+      );
+    });
+
+    it("locks pointTier after winner results are declared", async () => {
+      const { db, service, event } = await setup();
+      db.pointsLedger = {
+        async findFirst() { return { id: "win-1" }; },
+      };
+      await assert.rejects(
+        service.updateEvent(event.id, { pointTier: "FLAGSHIP" }, org),
+        is(409)
+      );
+    });
+
+    it("END EVENT clamps attendanceClosesAt and revokes live QR sessions immediately", async () => {
+      const { db, service, event } = await setup();
+      await service.updateEvent(
+        event.id,
+        { attendanceClosesAt: new Date(T0 + 90 * 60_000) },
+        org
+      );
+      await service.publishEvent(event.id, org);
+      const qr = { id: "qr-live", eventId: event.id, revokedAt: null, expiresAt: new Date(T0 + 90 * 60_000) };
+      db._store.qrSessions.push(qr);
+      const mid = createAdminEventsService({ getDb: async () => db, now: () => new Date(T0 + 30 * 60_000) });
+      const endNow = new Date(T0 + 30 * 60_000 - 1000);
+      const res = await mid.updateEvent(event.id, { endTime: endNow }, org);
+      assert.equal(res.event.attendanceClosesAt, endNow.toISOString());
+      assert.ok(qr.revokedAt);
     });
   });
 
@@ -458,5 +631,58 @@ describe("adminEvents.service", () => {
     const routes = src.match(/router\.(get|post)\(/g) ?? [];
     const guarded = src.match(/requireAuth,/g) ?? [];
     assert.equal(guarded.length, routes.length);
+  });
+});
+
+describe("adminEvents.service: live QR sessions follow the attendance window", () => {
+  const admin = { id: ADMIN_ID, role: "ADMIN" };
+  const at = (minutes) => new Date(T0 + minutes * 60_000);
+
+  async function setup() {
+    const db = makeAdminEventsDb();
+    const service = createAdminEventsService({ getDb: async () => db, now: () => new Date(T0) });
+    const { event } = await service.createEvent(
+      validateCreateEventBody({
+        title: "Window",
+        startTime: at(-30).toISOString(),
+        endTime: at(60).toISOString(),
+      }),
+      admin
+    );
+    const session = { id: "qr", eventId: event.id, revokedAt: null, expiresAt: at(60) };
+    db._store.qrSessions.push(session);
+    const update = (patch) => service.updateEvent(event.id, patch, admin);
+    return { session, update };
+  }
+
+  it("extends and shortens the session with the end time", async () => {
+    const { session, update } = await setup();
+    await update({ endTime: at(180) });
+    assert.equal(session.expiresAt.getTime(), at(180).getTime());
+    await update({ endTime: at(20) });
+    assert.equal(session.expiresAt.getTime(), at(20).getTime());
+  });
+
+  it("prefers attendanceClosesAt, and falls back to the end time when it is cleared", async () => {
+    const { session, update } = await setup();
+    await update({ attendanceClosesAt: at(10) });
+    assert.equal(session.expiresAt.getTime(), at(10).getTime());
+    await update({ attendanceClosesAt: null });
+    assert.equal(session.expiresAt.getTime(), at(60).getTime());
+  });
+
+  it("revokes the session when the new window is already over", async () => {
+    const { session, update } = await setup();
+    await update({ endTime: at(-1) });
+    assert.ok(session.revokedAt);
+    assert.equal(session.revokedById, ADMIN_ID);
+    assert.equal(session.expiresAt.getTime(), at(60).getTime());
+  });
+
+  it("leaves the session alone when the window did not change", async () => {
+    const { session, update } = await setup();
+    await update({ title: "Renamed" });
+    assert.equal(session.revokedAt, null);
+    assert.equal(session.expiresAt.getTime(), at(60).getTime());
   });
 });

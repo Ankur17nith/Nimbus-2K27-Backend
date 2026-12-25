@@ -146,10 +146,27 @@ export async function updateMyProfile(userId, data) {
         const result = await prisma.$transaction(async (tx) => {
             const user = await getActiveUserOrThrow(userId, tx);
 
-            // TODO (Core team): Confirm whether edits should be blocked or reset
-            // verificationStatus to PENDING once a student is VERIFIED.
-            // Currently, verificationStatus is never writable from the client
-            // and remains unchanged on update (defaults to UNVERIFIED on create).
+            // Verification vouches for the roll number, so it is locked once VERIFIED.
+            // The row lock stops a verification landing between this check and the write.
+            if (data.rollNumber !== undefined) {
+                await tx.$queryRaw`SELECT user_id FROM student_profiles WHERE user_id = ${userId}::uuid FOR UPDATE`;
+                const current = await tx.studentProfile.findUnique({
+                    where: { userId },
+                    select: { rollNumber: true, verificationStatus: true },
+                });
+                if (
+                    current?.verificationStatus === "VERIFIED" &&
+                    data.rollNumber.toUpperCase() !== (current.rollNumber?.toUpperCase() ?? null)
+                ) {
+                    throw new AppError(409, "Roll number cannot be changed after verification", [
+                        {
+                            field: "rollNumber",
+                            message: "Contact an admin to correct a verified roll number",
+                        },
+                    ]);
+                }
+            }
+
             const studentProfile = await tx.studentProfile.upsert({
                 where: { userId },
                 create: {

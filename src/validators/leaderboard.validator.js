@@ -7,6 +7,8 @@ const MAX_CLUB_NAME_LENGTH = 100;
 const MAX_DESCRIPTION_LENGTH = 500;
 const MAX_NOTE_LENGTH = 500;
 const MAX_MOVE_STEPS = 1000;
+const MAX_OFFSET = 100_000;
+const MAX_POSITION = 100_000;
 
 export function validateLeaderboardQuery(query = {}) {
   let limit = DEFAULT_LEADERBOARD_LIMIT;
@@ -24,8 +26,11 @@ export function validateLeaderboardQuery(query = {}) {
   let offset = 0;
   if (query.offset !== undefined && query.offset !== "") {
     const parsed = Number(query.offset);
-    if (!Number.isInteger(parsed) || parsed < 0) {
-      throw new HttpError(400, "Invalid offset: expected a non-negative integer");
+    if (!Number.isInteger(parsed) || parsed < 0 || parsed > MAX_OFFSET) {
+      throw new HttpError(
+        400,
+        `Invalid offset: expected an integer between 0 and ${MAX_OFFSET}`
+      );
     }
     offset = parsed;
   }
@@ -146,11 +151,12 @@ export function validateMoveClubBody(body) {
     if (
       typeof body.position !== "number" ||
       !Number.isInteger(body.position) ||
-      body.position < 1
+      body.position < 1 ||
+      body.position > MAX_POSITION
     ) {
       throw new HttpError(
         400,
-        "Invalid request: 'position' must be a positive integer (1-based rank)"
+        `Invalid request: 'position' must be an integer between 1 and ${MAX_POSITION}`
       );
     }
     position = body.position;

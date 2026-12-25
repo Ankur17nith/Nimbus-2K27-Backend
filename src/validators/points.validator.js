@@ -6,6 +6,7 @@ const MAX_TEAM_NAME_LENGTH = 100;
 const MAX_IDEMPOTENCY_KEY_LENGTH = 128;
 const DEFAULT_HISTORY_LIMIT = 20;
 const MAX_HISTORY_LIMIT = 100;
+const MAX_OFFSET = 100_000;
 
 const VALID_RESULT_MODES = new Set(["SOLO", "EQUAL", "RANKED"]);
 
@@ -264,8 +265,11 @@ export function validatePointsHistoryQuery(query = {}) {
   let offset = 0;
   if (query.offset !== undefined && query.offset !== "") {
     const parsed = Number(query.offset);
-    if (!Number.isInteger(parsed) || parsed < 0) {
-      throw new HttpError(400, "Invalid offset: expected a non-negative integer");
+    if (!Number.isInteger(parsed) || parsed < 0 || parsed > MAX_OFFSET) {
+      throw new HttpError(
+        400,
+        `Invalid offset: expected an integer between 0 and ${MAX_OFFSET}`
+      );
     }
     offset = parsed;
   }

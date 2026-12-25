@@ -6,6 +6,7 @@ const MIN_DEVICE_ID_LENGTH = 4;
 const MAX_DEVICE_ID_LENGTH = 128;
 const DEFAULT_ATTENDEES_LIMIT = 50;
 const MAX_ATTENDEES_LIMIT = 100;
+const MAX_OFFSET = 100_000;
 const MAX_SEARCH_LENGTH = 100;
 
 /**
@@ -97,10 +98,10 @@ export function validateAttendanceListQuery(query = {}) {
   let offset = 0;
   if (query.offset !== undefined && query.offset !== "") {
     const parsed = Number(query.offset);
-    if (!Number.isInteger(parsed) || parsed < 0) {
+    if (!Number.isInteger(parsed) || parsed < 0 || parsed > MAX_OFFSET) {
       throw new HttpError(
         400,
-        "Invalid offset: expected a non-negative integer"
+        `Invalid offset: expected an integer between 0 and ${MAX_OFFSET}`
       );
     }
     offset = parsed;
