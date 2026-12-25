@@ -72,6 +72,12 @@ function makePointsDb({ pointTier = "STANDARD" } = {}) {
         return ids.map((id) => users.get(id)).filter(Boolean);
       },
     },
+    eventOrganizer: {
+      async findFirst({ where }) {
+        const assigned = events.get(where.eventId)?.organizers ?? [];
+        return assigned.find((o) => where.userId.in.includes(o.userId)) ?? null;
+      },
+    },
     club: {
       async findUnique({ where }) {
         return clubs.get(where.id) ?? null;
@@ -388,6 +394,33 @@ describe("points.service: event results, team awards, revisions, and reversals",
     assert.equal((await service.getUserPointsHistory(STUDENT_3)).totalPoints, 90);
   });
 
+  it("refuses self-awards and awards to the event's own creator or organizers", async () => {
+    const db = makePointsDb();
+    const service = createPointsService({ getDb: async () => db });
+    const org = { id: ORG_ID, role: "ORGANIZER" };
+    const admin = { id: ADMIN_ID, role: "ADMIN" };
+    const solo = (userId) => validateDeclareResultsBody({ mode: "SOLO", winners: [{ userId }] });
+    const forbidden = (e) => e instanceof HttpError && e.statusCode === 403;
+    db._store.events.get(EVENT_ID).organizers = [{ userId: STUDENT_2 }];
+
+    for (const method of ["declareEventResults", "reviseEventResults"]) {
+      // Self, including hidden inside a team.
+      await assert.rejects(service[method](EVENT_ID, solo(ORG_ID), org), forbidden);
+      const team = validateDeclareResultsBody({
+        mode: "SOLO",
+        winners: [{ userIds: [STUDENT_1, ORG_ID] }],
+      });
+      await assert.rejects(service[method](EVENT_ID, team, org), forbidden);
+      await assert.rejects(service[method](EVENT_ID, solo(ADMIN_ID), admin), forbidden);
+      // Creator and assigned organizer, even when someone else declares.
+      await assert.rejects(service[method](EVENT_ID, solo(ORG_ID), admin), forbidden);
+      await assert.rejects(service[method](EVENT_ID, solo(STUDENT_2), org), forbidden);
+    }
+    assert.equal(db._store.ledger.length, 0);
+    const ok = await service.declareEventResults(EVENT_ID, solo(STUDENT_1), org);
+    assert.equal(ok.awardsCount, 1);
+  });
+
   it("points.controller returns 201 on declareResults and 200 on reviseResults", async () => {
     const controller = createPointsController({
       async declareEventResults() {
@@ -431,5 +464,56 @@ describe("points.service: event results, team awards, revisions, and reversals",
 
     await controller.reviseResults(req, res, () => {});
     assert.equal(res.statusCode, 200);
+  });
+});
+
+describe("points.service: results wait for the event to start", () => {
+  it("rejects declare and revise before the start time, and allows them from it", async () => {
+    const db = makePointsDb();
+    db._store.events.get(EVENT_ID).startTime = new Date(T0);
+    let clock = T0 - 1;
+    const service = createPointsService({ getDb: async () => db, now: () => new Date(clock) });
+    const admin = { id: ADMIN_ID, role: "ADMIN" };
+    const body = validateDeclareResultsBody({ mode: "SOLO", winners: [{ userId: STUDENT_1 }] });
+
+    for (const method of ["declareEventResults", "reviseEventResults"]) {
+      await assert.rejects(
+        service[method](EVENT_ID, body, admin),
+        (e) => e instanceof HttpError && e.statusCode === 409
+      );
+    }
+    assert.equal(db._store.ledger.length, 0);
+
+    clock = T0;
+    assert.equal((await service.declareEventResults(EVENT_ID, body, admin)).awardsCount, 1);
+  });
+});
+
+describe("points.service: idempotency keys", () => {
+  const admin = { id: ADMIN_ID, role: "ADMIN" };
+  const body = () =>
+    validateDeclareResultsBody({
+      mode: "SOLO",
+      winners: [{ userId: STUDENT_1 }],
+      idempotencyKey: "abc",
+    });
+
+  it("scopes the stored key to the event and the winner", async () => {
+    const db = makePointsDb();
+    const service = createPointsService({ getDb: async () => db });
+    await service.declareEventResults(EVENT_ID, body(), admin);
+    assert.equal(db._store.ledger[0].idempotencyKey, `abc:${EVENT_ID}:${STUDENT_1}`);
+  });
+
+  it("answers 409, not 500, when the key was already used", async () => {
+    const db = makePointsDb();
+    db.pointsLedger.create = async () => {
+      throw Object.assign(new Error("Unique constraint failed"), { code: "P2002" });
+    };
+    const service = createPointsService({ getDb: async () => db });
+    await assert.rejects(
+      service.declareEventResults(EVENT_ID, body(), admin),
+      (e) => e instanceof HttpError && e.statusCode === 409
+    );
   });
 });

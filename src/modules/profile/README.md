@@ -123,7 +123,7 @@ Creates the `StudentProfile` row on first update (atomic upsert inside `prisma.$
 **Allowed fields (whitelist):**
 | Field | Rules (proposed) |
 | --- | --- |
-| `rollNumber` | string, trimmed, non-empty, max length `32`, unique (`409` on conflict) |
+| `rollNumber` | string, trimmed, non-empty, max length `32`, unique (`409` on conflict). Locked once `verificationStatus` is `VERIFIED` (`409`) |
 | `department` | string, trimmed, non-empty, max length `100` |
 | `yearOfStudy` | integer, `1` to `6` (DB CHECK constraint currently allows `1..8`) |
 

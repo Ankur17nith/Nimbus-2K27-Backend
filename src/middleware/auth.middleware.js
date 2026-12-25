@@ -112,6 +112,8 @@ async function checkAccount(findUser, req, res, next, tokenVersion) {
         message: "Session has been invalidated; please sign in again",
       });
     }
+    // The database decides the role, so a change applies to tokens already issued.
+    if (user?.role) req.user.role = user.role;
     return next();
   } catch (err) {
     return next(err);
@@ -122,7 +124,7 @@ async function findAccount(id) {
   const { prisma } = await import("../lib/prisma.js");
   return prisma.user.findUnique({
     where: { id },
-    select: { isActive: true, deletedAt: true, tokenVersion: true },
+    select: { isActive: true, deletedAt: true, tokenVersion: true, role: true },
   });
 }
 

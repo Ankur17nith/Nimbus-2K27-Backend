@@ -460,3 +460,56 @@ describe("adminEvents.service", () => {
     assert.equal(guarded.length, routes.length);
   });
 });
+
+describe("adminEvents.service: live QR sessions follow the attendance window", () => {
+  const admin = { id: ADMIN_ID, role: "ADMIN" };
+  const at = (minutes) => new Date(T0 + minutes * 60_000);
+
+  async function setup() {
+    const db = makeAdminEventsDb();
+    const service = createAdminEventsService({ getDb: async () => db, now: () => new Date(T0) });
+    const { event } = await service.createEvent(
+      validateCreateEventBody({
+        title: "Window",
+        startTime: at(-30).toISOString(),
+        endTime: at(60).toISOString(),
+      }),
+      admin
+    );
+    const session = { id: "qr", eventId: event.id, revokedAt: null, expiresAt: at(60) };
+    db._store.qrSessions.push(session);
+    const update = (patch) => service.updateEvent(event.id, patch, admin);
+    return { session, update };
+  }
+
+  it("extends and shortens the session with the end time", async () => {
+    const { session, update } = await setup();
+    await update({ endTime: at(180) });
+    assert.equal(session.expiresAt.getTime(), at(180).getTime());
+    await update({ endTime: at(20) });
+    assert.equal(session.expiresAt.getTime(), at(20).getTime());
+  });
+
+  it("prefers attendanceClosesAt, and falls back to the end time when it is cleared", async () => {
+    const { session, update } = await setup();
+    await update({ attendanceClosesAt: at(10) });
+    assert.equal(session.expiresAt.getTime(), at(10).getTime());
+    await update({ attendanceClosesAt: null });
+    assert.equal(session.expiresAt.getTime(), at(60).getTime());
+  });
+
+  it("revokes the session when the new window is already over", async () => {
+    const { session, update } = await setup();
+    await update({ endTime: at(-1) });
+    assert.ok(session.revokedAt);
+    assert.equal(session.revokedById, ADMIN_ID);
+    assert.equal(session.expiresAt.getTime(), at(60).getTime());
+  });
+
+  it("leaves the session alone when the window did not change", async () => {
+    const { session, update } = await setup();
+    await update({ title: "Renamed" });
+    assert.equal(session.revokedAt, null);
+    assert.equal(session.expiresAt.getTime(), at(60).getTime());
+  });
+});

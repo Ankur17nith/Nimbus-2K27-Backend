@@ -48,7 +48,7 @@ export function createCorsMiddleware({
     res.set("Access-Control-Allow-Methods", "GET,POST,PATCH,DELETE,OPTIONS");
     res.set(
       "Access-Control-Allow-Headers",
-      "Content-Type,Authorization,x-device-id,x-dev-user-id,x-dev-user-role"
+      "Content-Type,Authorization,x-device-id,x-nimbus-device-token,x-dev-user-id,x-dev-user-role"
     );
 
     if (req.method === "OPTIONS") {

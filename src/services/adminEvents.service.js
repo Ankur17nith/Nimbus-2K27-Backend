@@ -215,13 +215,29 @@ export function createAdminEventsService({
 
       // Guard on status in the write itself so a cancel that lands between the
       // read above and this write cannot be silently edited over.
-      const result = await db.event.updateMany({
-        where: { id: eventId, status: { not: "CANCELLED" } },
-        data: updates,
+      const windowChanged = "endTime" in updates || "attendanceClosesAt" in updates;
+      const currentTime = now();
+
+      await db.$transaction(async (tx) => {
+        const result = await tx.event.updateMany({
+          where: { id: eventId, status: { not: "CANCELLED" } },
+          data: updates,
+        });
+        if (result.count === 0) {
+          throw new HttpError(409, "Cannot edit a cancelled event");
+        }
+        if (!windowChanged) return;
+
+        // Live QR sessions follow the attendance window, in the same transaction.
+        const closesAt = effectiveCloses ?? effectiveEnd;
+        await tx.qrSession.updateMany({
+          where: { eventId, revokedAt: null, expiresAt: { gt: currentTime } },
+          data:
+            closesAt > currentTime
+              ? { expiresAt: closesAt }
+              : { revokedAt: currentTime, revokedById: actor.id },
+        });
       });
-      if (result.count === 0) {
-        throw new HttpError(409, "Cannot edit a cancelled event");
-      }
 
       const updated = await db.event.findUnique({
         where: { id: eventId },

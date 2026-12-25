@@ -106,7 +106,7 @@ paths:
   /auth/register:
     post:
       tags: [Auth]
-      summary: Email sign-up (creates a pending account and emails a 6-digit code)
+      summary: Email sign-up (creates a pending account and emails an 8-character code)
       requestBody:
         required: true
         content:
@@ -248,7 +248,7 @@ paths:
       description: |
         Unknown email and wrong password both return the same 401 INVALID_CREDENTIALS.
         Send `loginAs: "admin"` from the Admin Login screen; non-admin accounts get 403 ADMIN_ACCESS_DENIED.
-        Failed attempts only: 10 per email and IP per 15 minutes, 100 per email per hour.
+        Failed attempts only: 10 per email and IP per 15 minutes, 100 per email per hour (not applied with a valid x-nimbus-device-token header).
         403 EMAIL_NOT_VERIFIED until the address is confirmed.
       requestBody:
         required: true
@@ -358,7 +358,7 @@ paths:
   /auth/logout-all:
     post:
       tags: [Auth]
-      summary: Revoke all refresh tokens for current user
+      summary: Sign out everywhere (revokes all refresh and access tokens)
       security:
         - BearerAuth: []
       responses:
@@ -840,7 +840,7 @@ paths:
   /points/events/{eventId}/results:
     post:
       tags: [Points]
-      summary: Declare event results (ADMIN / ORGANIZER)
+      summary: Declare event results (ADMIN / ORGANIZER; 409 before the event starts)
       security:
         - BearerAuth: []
       parameters:
