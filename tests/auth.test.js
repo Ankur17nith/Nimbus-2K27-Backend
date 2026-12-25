@@ -8,7 +8,10 @@ import {
   hashRefreshToken,
   signAccessToken,
   verifyAccessToken,
+  verifyFirebaseIdToken,
   verifyGoogleIdToken,
+  getFirebaseJwks,
+  resetFirebaseJwksCache,
 } from "../src/utils/jwt.js";
 import { AuthError, createAuthService } from "../src/services/auth.service.js";
 import {
@@ -717,5 +720,129 @@ describe("auth.middleware: the database decides whether a token still counts", (
 
   it("rejects a token issued before the version was raised", async () => {
     assert.equal((await run({ ...account, tokenVersion: 1 })).status, 401);
+  });
+});
+
+describe("Firebase Auth ID token verification & JWKS hardening", () => {
+  const PROJECT_ID = "nimbus-2k27-test";
+  const nowSec = Math.floor(T0 / 1000);
+  const validClaims = {
+    iss: `https://securetoken.google.com/${PROJECT_ID}`,
+    aud: PROJECT_ID,
+    auth_time: nowSec - 60,
+    iat: nowSec - 60,
+    exp: nowSec + 3600,
+    sub: "firebase-uid-123",
+    email: "firebase.student@nith.ac.in",
+    email_verified: true,
+    name: "Firebase Student",
+    picture: "https://example.com/fb.png",
+    firebase: { sign_in_provider: "google.com" },
+  };
+
+  it("verifies valid Firebase ID tokens and rejects wrong issuer, audience, provider, auth_time, and expiry", async () => {
+    const getJwks = async () => [GOOGLE_JWK];
+    const ok = await verifyFirebaseIdToken(signFakeGoogleIdToken(validClaims), {
+      projectId: PROJECT_ID,
+      allowedEmailDomains: ["nith.ac.in"],
+      getJwks,
+      nowMs: T0,
+    });
+    assert.equal(ok.ok, true);
+    assert.equal(ok.claims.googleSub, "firebase-uid-123");
+    assert.equal(ok.claims.email, "firebase.student@nith.ac.in");
+
+    const badCases = [
+      [{ ...validClaims, iss: "https://accounts.google.com" }, "INVALID_ISSUER"],
+      [{ ...validClaims, aud: "wrong-project" }, "INVALID_AUDIENCE"],
+      [{ ...validClaims, exp: nowSec - 1 }, "EXPIRED"],
+      [{ ...validClaims, iat: nowSec + 120 }, "NOT_YET_VALID"],
+      [{ ...validClaims, auth_time: nowSec + 120 }, "NOT_YET_VALID"],
+      [{ ...validClaims, firebase: { sign_in_provider: "password" } }, "DISALLOWED_PROVIDER"],
+      [{ ...validClaims, email_verified: false }, "EMAIL_NOT_VERIFIED"],
+      [{ ...validClaims, email: "outsider@gmail.com" }, "DISALLOWED_DOMAIN"],
+      [{ ...validClaims, sub: "x".repeat(129) }, "MISSING_CLAIMS"],
+    ];
+
+    for (const [claims, expectedReason] of badCases) {
+      const res = await verifyFirebaseIdToken(signFakeGoogleIdToken(claims), {
+        projectId: PROJECT_ID,
+        allowedEmailDomains: ["nith.ac.in"],
+        getJwks,
+        nowMs: T0,
+      });
+      assert.equal(res.ok, false);
+      assert.equal(res.reason, expectedReason);
+    }
+  });
+
+  it("throttles forceRefresh and falls back to stale cache when JWKS fetch fails", async () => {
+    resetFirebaseJwksCache();
+    let calls = 0;
+    let shouldFail = false;
+    const fetchImpl = async () => {
+      calls += 1;
+      if (shouldFail) throw new Error("network down");
+      return {
+        ok: true,
+        headers: { get: () => "public, max-age=60" },
+        json: async () => ({ keys: [GOOGLE_JWK] }),
+      };
+    };
+
+    const k1 = await getFirebaseJwks({ fetchImpl, nowMs: T0 });
+    assert.equal(k1.length, 1);
+    assert.equal(calls, 1);
+
+    // Within 30s cooldown, forceRefresh does not refetch
+    await getFirebaseJwks({ fetchImpl, forceRefresh: true, nowMs: T0 + 5_000 });
+    assert.equal(calls, 1);
+
+    // After cache expiry + fetch failure, stale keys are returned
+    shouldFail = true;
+    const stale = await getFirebaseJwks({ fetchImpl, nowMs: T0 + 120_000 });
+    assert.equal(stale.length, 1);
+    assert.equal(calls, 2);
+    resetFirebaseJwksCache();
+  });
+
+  it("routes /auth/google to Firebase verifier when FIREBASE_PROJECT_ID is configured", async () => {
+    const db = makeAuthDb();
+    let calledFirebase = false;
+    let calledGoogle = false;
+    const fbConfig = loadAuthConfig({
+      NODE_ENV: "test",
+      JWT_ACCESS_SECRET: JWT_SECRET,
+      FIREBASE_PROJECT_ID: PROJECT_ID,
+    });
+    const service = createAuthService({
+      getDb: async () => db,
+      now: () => new Date(T0),
+      getConfig: () => fbConfig,
+      verifyFirebaseToken: async () => {
+        calledFirebase = true;
+        return {
+          ok: true,
+          claims: {
+            googleSub: "fb-uid-9",
+            email: "fb@nith.ac.in",
+            emailVerified: true,
+            name: "FB User",
+            pictureUrl: null,
+          },
+        };
+      },
+      verifyGoogleToken: async () => {
+        calledGoogle = true;
+        return { ok: false, reason: "BAD_SIGNATURE" };
+      },
+    });
+
+    const out = await service.loginWithGoogle({ idToken: "fake-fb-token" });
+    assert.equal(calledFirebase, true);
+    assert.equal(calledGoogle, false);
+    assert.equal(out.isNewUser, true);
+    assert.equal(out.user.email, "fb@nith.ac.in");
+    assert.ok(out.deviceToken);
   });
 });

@@ -24,6 +24,7 @@ function readPositiveInt(raw, name, fallback) {
  *   JWT_ACCESS_EXPIRES_SECONDS  access token lifetime in seconds (default 900)
  *   JWT_REFRESH_EXPIRES_DAYS    refresh token lifetime in days (default 30)
  *   GOOGLE_CLIENT_IDS           comma-separated OAuth client IDs (Web/Android/iOS)
+ *   FIREBASE_PROJECT_ID         Firebase project ID (when set, /auth/google verifies Firebase ID tokens)
  *   ALLOWED_EMAIL_DOMAINS       optional comma-separated domain whitelist (e.g. nith.ac.in)
  *   POINTS_ADMIN_EMAIL / ADMIN_EMAIL
  *                               admin addresses that can NOT be self-registered by email
@@ -68,6 +69,8 @@ export function loadAuthConfig(env = process.env) {
     .map((v) => v.trim())
     .filter(Boolean);
 
+  const firebaseProjectId = (env.FIREBASE_PROJECT_ID ?? "").trim();
+
   const allowedEmailDomains = (env.ALLOWED_EMAIL_DOMAINS ?? "")
     .split(",")
     .map((v) => v.trim().toLowerCase())
@@ -85,6 +88,7 @@ export function loadAuthConfig(env = process.env) {
     refreshExpiresDays,
     refreshExpiresMs: refreshExpiresDays * 24 * 60 * 60 * 1000,
     googleClientIds,
+    firebaseProjectId,
     allowedEmailDomains,
     issuer: "nimbus-backend",
   });
