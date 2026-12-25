@@ -428,6 +428,35 @@ describe("auth.service: login, refresh rotation, reuse detection, and logout", (
   });
 });
 
+describe("dev auth headers", () => {
+  it("work only when NODE_ENV is development or test", () => {
+    const before = { env: process.env.NODE_ENV, allow: process.env.ALLOW_DEV_AUTH_HEADERS };
+    const id = "11111111-1111-4111-8111-111111111111";
+    const allowed = (nodeEnv) => {
+      if (nodeEnv === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = nodeEnv;
+      let passed = false;
+      const res = { status: () => res, json: () => res };
+      createRequireAuth()({ get: (h) => (h === "x-dev-user-id" ? id : undefined) }, res, () => {
+        passed = true;
+      });
+      return passed;
+    };
+    try {
+      process.env.ALLOW_DEV_AUTH_HEADERS = "true";
+      assert.equal(allowed("test"), true);
+      assert.equal(allowed("development"), true);
+      assert.equal(allowed("production"), false);
+      assert.equal(allowed("staging"), false);
+      assert.equal(allowed(undefined), false);
+    } finally {
+      process.env.NODE_ENV = before.env;
+      if (before.allow === undefined) delete process.env.ALLOW_DEV_AUTH_HEADERS;
+      else process.env.ALLOW_DEV_AUTH_HEADERS = before.allow;
+    }
+  });
+});
+
 describe("auth.middleware: Bearer JWT, dev fallback, optionalAuth, requireRole", () => {
   function runMiddleware(mw, headers = {}, user) {
     let nextCalled = false;

@@ -1,4 +1,5 @@
 import { getAuthConfig } from "../config/auth.config.js";
+import { isDevOrTest } from "../config/runtimeEnv.js";
 import { verifyAccessToken } from "../utils/jwt.js";
 
 /**
@@ -10,8 +11,8 @@ import { verifyAccessToken } from "../utils/jwt.js";
  * Primary authentication:
  *   `Authorization: Bearer <accessToken>` (verified HS256 JWT in all environments).
  *
- * Development / test fallback. Needs ALLOW_DEV_AUTH_HEADERS=true and is never active
- * when NODE_ENV === "production":
+ * Development / test fallback. Needs ALLOW_DEV_AUTH_HEADERS=true and is active
+ * only when NODE_ENV is "development" or "test":
  *   `x-dev-user-id: <user-uuid>` and optional `x-dev-user-role`.
  */
 
@@ -21,7 +22,7 @@ const UUID_REGEX =
 const VALID_ROLES = new Set(["STUDENT", "ORGANIZER", "ADMIN"]);
 
 function tryDevHeaderAuth(req) {
-  if (process.env.NODE_ENV === "production") return null;
+  if (!isDevOrTest()) return null;
   if (process.env.ALLOW_DEV_AUTH_HEADERS !== "true") return null;
 
   const rawUserId = req.get?.("x-dev-user-id")?.trim();
