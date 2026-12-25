@@ -21,7 +21,7 @@ import {
     securityHeaders,
 } from "./src/middleware/security.middleware.js";
 import rejectNullCharacters from "./src/middleware/nullChar.middleware.js";
-import { assertMailConfig } from "./src/utils/mailer.js";
+import { assertMailConfig, checkMailServer } from "./src/utils/mailer.js";
 import notFound from "./src/middleware/notFound.middleware.js";
 import errorHandler from "./src/middleware/error.middleware.js";
 
@@ -68,6 +68,7 @@ const isMain =
 if (isMain) {
     app.listen(PORT, () => {
         console.log(`Nimbus backend running on port ${PORT}`);
+        checkMailServer();
     });
 }
 
