@@ -591,9 +591,10 @@ describe("adminEvents.service", () => {
       ];
       db.pointsLedger = {
         async findMany() { return awards; },
-        async create({ data }) {
-          createdReversals.push(data);
-          return { id: `rev-${createdReversals.length}`, ...data };
+        async createMany({ data, skipDuplicates }) {
+          assert.equal(skipDuplicates, true);
+          createdReversals.push(...data);
+          return { count: data.length };
         },
       };
       await service.cancelEvent(event.id, org);

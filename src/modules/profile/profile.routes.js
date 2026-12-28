@@ -1,6 +1,7 @@
 import express from "express";
 
 import { requireAuth } from "../../middleware/auth.middleware.js";
+import { apiRateLimiter } from "../../middleware/rateLimit.middleware.js";
 import {
     deleteMe,
     getMe,
@@ -11,7 +12,7 @@ import {
 const router = express.Router();
 
 // All "me" routes derive the target user exclusively from req.user (never body/query/params).
-router.use(requireAuth);
+router.use(requireAuth, apiRateLimiter);
 
 // Proposed endpoints — confirm final paths with the team and Member 10.
 router.get("/me", getMe);

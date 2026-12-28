@@ -1,5 +1,8 @@
 import * as defaultAdminEventsService from "../services/adminEvents.service.js";
-import { validateEventIdParam } from "../validators/events.validator.js";
+import {
+  validateEventIdParam,
+  validateManagedEventsQuery,
+} from "../validators/events.validator.js";
 import { validateUuidParam } from "../validators/qr.validator.js";
 import {
   validateAssignOrganizerBody,
@@ -15,7 +18,10 @@ export function createAdminEventsController(service = defaultAdminEventsService)
   return {
     async listManageable(req, res, next) {
       try {
-        const data = await service.listManageableEvents(req.user);
+        const data = await service.listManageableEvents(
+          req.user,
+          validateManagedEventsQuery(req.query)
+        );
         res.status(200).json({ success: true, data });
       } catch (err) {
         next(err);

@@ -1,3 +1,4 @@
+import { getDb as defaultGetDb } from "../lib/db.js";
 import { saveRollNumber } from "./rollNumber.service.js";
 import { createHmac, randomInt } from "node:crypto";
 import { getAuthConfig } from "../config/auth.config.js";
@@ -12,7 +13,9 @@ import {
 } from "../utils/jwt.js";
 import { burnPasswordCheck, hashPassword, verifyPassword } from "../utils/password.js";
 import { sendCodeEmail } from "../utils/mailer.js";
+import { accountChanged } from "./accountCache.js";
 import { awardSignInPoints } from "./points.service.js";
+import { pointsChanged } from "./pointsChanges.js";
 import { issueDeviceToken } from "../utils/deviceToken.js";
 
 // The TTL must not be shorter than the send window: once the hourly sends are used up
@@ -24,11 +27,6 @@ const CODE_COOLDOWN_MS = 60_000;
 const CODE_WINDOW_MS = 60 * 60_000;
 const CODE_MAX_SENDS = 5;
 const CODE_MAX_ATTEMPTS = 5;
-
-async function defaultGetDb() {
-  const mod = await import("../lib/prisma.js");
-  return mod.prisma;
-}
 
 /**
  * HttpError carrying a machine-readable auth error code for Flutter.
@@ -139,7 +137,7 @@ export function createAuthService({
 } = {}) {
   const invalidCode = () => new AuthError(400, "INVALID_CODE", "Invalid or expired code");
   const hashCode = (userId, purpose, code) =>
-    createHmac("sha256", getConfig().accessSecret).update(`${userId}:${purpose}:${code}`).digest("hex");
+    createHmac("sha256", getConfig().emailCodeSecret).update(`${userId}:${purpose}:${code}`).digest("hex");
   const guessBuckets = new Map();
 
   function getGuessBucket(key, codeHash, currentTime) {
@@ -277,6 +275,23 @@ export function createAuthService({
     }
   }
 
+  /**
+   * Answers before it looks up the account, so neither the answer nor the time it takes
+   * tells whether the address exists.
+   */
+  function sendCodeLater(email, purpose, wants = () => true) {
+    Promise.resolve()
+      .then(async () => {
+        const db = await getDb();
+        const user = await db.user.findUnique({ where: { email }, select: USER_AUTH_SELECT });
+        if (user && user.isActive && user.deletedAt === null && wants(user)) {
+          await issueCode(db, user, purpose, now(), { background: true });
+        }
+      })
+      .catch((err) => console.error(`Sending a ${purpose} code failed:`, err.message));
+    return { sent: true };
+  }
+
   /** Uses up a code, or throws. Limits guesses per source so strangers cannot lock out the owner. */
   async function consumeCode(db, userId, purpose, code, currentTime, clientIp = null) {
     const row = await db.emailCode.findUnique({
@@ -321,7 +336,7 @@ export function createAuthService({
 
   async function startSession(tx, user, config, currentTime, userAgent) {
     await saveRollNumber(tx, user);
-    await awardSignInPoints(tx, user.id);
+    const firstSignIn = await awardSignInPoints(tx, user.id);
     const { access, refresh, refreshExpiresAt } = issueSessionTokens(
       user,
       config,
@@ -335,10 +350,11 @@ export function createAuthService({
         userAgent: userAgent ? String(userAgent).slice(0, 512) : null,
       },
     });
-    return { user, access, refresh, refreshExpiresAt };
+    return { user, access, refresh, refreshExpiresAt, firstSignIn };
   }
 
   function sessionResponse(result, isNewUser) {
+    if (result.firstSignIn) pointsChanged(result.user.id);
     return {
       tokenType: "Bearer",
       accessToken: result.access.token,
@@ -348,7 +364,7 @@ export function createAuthService({
       refreshExpiresAt: result.refreshExpiresAt.toISOString(),
       isNewUser,
       // Send back as the x-nimbus-device-token header on later sign-ins.
-      deviceToken: issueDeviceToken(result.user.email, getConfig().accessSecret, now()),
+      deviceToken: issueDeviceToken(result.user, getConfig().deviceTokenSecret, now()),
       user: formatAuthUser(result.user),
     };
   }
@@ -504,25 +520,8 @@ export function createAuthService({
         }
 
         requireAdminIfAsked(user, loginAs);
-        await saveRollNumber(tx, user);
-        await awardSignInPoints(tx, user.id);
-
-        const { access, refresh, refreshExpiresAt } = issueSessionTokens(
-          user,
-          config,
-          currentTime
-        );
-
-        await tx.refreshToken.create({
-          data: {
-            userId: user.id,
-            tokenHash: refresh.tokenHash,
-            expiresAt: refreshExpiresAt,
-            userAgent: userAgent ? String(userAgent).slice(0, 512) : null,
-          },
-        });
-
-        return { user, access, refresh, refreshExpiresAt, isNewUser };
+        const session = await startSession(tx, user, config, currentTime, userAgent);
+        return { ...session, isNewUser };
       });
 
       return sessionResponse(result, result.isNewUser);
@@ -622,29 +621,12 @@ export function createAuthService({
       return sessionResponse(result, true);
     },
 
-    /** Always answers the same way, so it does not reveal which addresses exist. */
     async resendVerification({ email }) {
-      const db = await getDb();
-      const user = await db.user.findUnique({ where: { email }, select: USER_AUTH_SELECT });
-      if (user && !user.emailVerified && user.isActive && user.deletedAt === null) {
-        await issueCode(db, user, "verify", now(), { background: true });
-      }
-      return { sent: true };
+      return sendCodeLater(email, "verify", (user) => !user.emailVerified);
     },
 
     async forgotPassword({ email }) {
-      // Do the database lookup and email send asynchronously so response timing
-      // does not reveal whether the email address exists.
-      Promise.resolve()
-        .then(async () => {
-          const db = await getDb();
-          const user = await db.user.findUnique({ where: { email }, select: USER_AUTH_SELECT });
-          if (user && user.isActive && user.deletedAt === null) {
-            await issueCode(db, user, "reset", now(), { background: true });
-          }
-        })
-        .catch((err) => console.error("Forgot password failed:", err.message));
-      return { sent: true };
+      return sendCodeLater(email, "reset");
     },
 
     async resetPassword({ email, code, password, clientIp = null }) {
@@ -653,22 +635,25 @@ export function createAuthService({
       const db = await getDb();
       const user = await db.user.findUnique({ where: { email }, select: USER_AUTH_SELECT });
       if (!user || !user.isActive || user.deletedAt !== null) throw invalidCode();
-      await db.$transaction(async (tx) => {
+      const updated = await db.$transaction(async (tx) => {
         await consumeCode(tx, user.id, "reset", code, currentTime, clientIp);
         // Receiving the code proves ownership of the address.
-        await tx.user.update({
+        const row = await tx.user.update({
           where: { id: user.id },
           data: { passwordHash, emailVerified: true, tokenVersion: { increment: 1 } },
+          select: { email: true, tokenVersion: true },
         });
         await tx.refreshToken.updateMany({
           where: { userId: user.id, revokedAt: null },
           data: { revokedAt: currentTime },
         });
+        return row;
       });
+      accountChanged(user.id);
       return {
         passwordReset: true,
         // The code proved ownership, so this device can sign in even during an attack.
-        deviceToken: issueDeviceToken(user.email, getConfig().accessSecret, currentTime),
+        deviceToken: issueDeviceToken(updated, getConfig().deviceTokenSecret, currentTime),
       };
     },
 
@@ -701,6 +686,7 @@ export function createAuthService({
         });
         return startSession(tx, user, config, currentTime, userAgent);
       });
+      accountChanged(found.id);
       return sessionResponse(result, false);
     },
 
@@ -889,6 +875,7 @@ export function createAuthService({
         });
       });
 
+      accountChanged(userId);
       return { loggedOut: true, revokedSessions: res.count };
     },
 

@@ -164,6 +164,31 @@ function parseOptionalIsoDate(value, fieldName) {
   return parsed;
 }
 
+function parsePage(query) {
+  let limit;
+  if (query.limit !== undefined && query.limit !== "") {
+    limit = Number(query.limit);
+    if (!Number.isInteger(limit) || limit < 1 || limit > MAX_EVENTS_LIMIT) {
+      throw new HttpError(
+        400,
+        `Invalid limit: expected an integer between 1 and ${MAX_EVENTS_LIMIT}`
+      );
+    }
+  }
+  const cursor =
+    query.cursor !== undefined && query.cursor !== "" ? decodeCursor(query.cursor) : undefined;
+  return { limit, cursor };
+}
+
+/**
+ * Parses the query of GET /api/v1/events/manage. Without a limit there are no pages.
+ * @param {Record<string, unknown>} [query]
+ */
+export function validateManagedEventsQuery(query = {}) {
+  const { limit, cursor } = parsePage(query);
+  return { limit: limit ?? (cursor ? DEFAULT_EVENTS_LIMIT : undefined), cursor };
+}
+
 /**
  * Parses and validates query parameters for GET /api/v1/events.
  * @param {Record<string, unknown>} query
@@ -240,26 +265,7 @@ export function validateListEventsQuery(query = {}) {
     throw new HttpError(400, "Invalid sort: allowed values are asc, desc");
   }
 
-  let limit = DEFAULT_EVENTS_LIMIT;
-  if (query.limit !== undefined && query.limit !== "") {
-    const parsedLimit = Number(query.limit);
-    if (
-      !Number.isInteger(parsedLimit) ||
-      parsedLimit < 1 ||
-      parsedLimit > MAX_EVENTS_LIMIT
-    ) {
-      throw new HttpError(
-        400,
-        `Invalid limit: expected an integer between 1 and ${MAX_EVENTS_LIMIT}`
-      );
-    }
-    limit = parsedLimit;
-  }
-
-  const cursor =
-    query.cursor !== undefined && query.cursor !== ""
-      ? decodeCursor(query.cursor)
-      : undefined;
+  const { limit = DEFAULT_EVENTS_LIMIT, cursor } = parsePage(query);
 
   return {
     status: rawStatus,

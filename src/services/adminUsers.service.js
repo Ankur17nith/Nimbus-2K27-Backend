@@ -1,9 +1,7 @@
+import { getDb as defaultGetDb } from "../lib/db.js";
 import { HttpError } from "../utils/httpError.js";
-
-async function defaultGetDb() {
-  const mod = await import("../lib/prisma.js");
-  return mod.prisma;
-}
+import { accountChanged } from "./accountCache.js";
+import { pointsChanged } from "./pointsChanges.js";
 
 const ADMIN_USER_SELECT = {
   id: true,
@@ -206,6 +204,9 @@ export function createAdminUsersService({
         });
       });
 
+      accountChanged(targetUserId);
+      // The role and the status decide who is on the students leaderboard.
+      pointsChanged();
       return { user: formatAdminUser(updated) };
     },
 
@@ -250,6 +251,9 @@ export function createAdminUsersService({
         });
       });
 
+      accountChanged(targetUserId);
+      // The role and the status decide who is on the students leaderboard.
+      pointsChanged();
       return { user: formatAdminUser(updated) };
     },
   };

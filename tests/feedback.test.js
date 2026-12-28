@@ -1,5 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { Writable } from "node:stream";
 
 import { HttpError } from "../src/utils/httpError.js";
 import {
@@ -9,7 +10,8 @@ import {
 import { createFeedbackService } from "../src/services/feedback.service.js";
 import { createFeedbackController } from "../src/controllers/feedback.controller.js";
 import {
-  buildAttendanceFeedbackCsv,
+  ATTENDANCE_CSV_HEADER_LINE,
+  buildAttendanceCsvLines,
   escapeCsvCell,
   formatIstTimestamp,
 } from "../src/utils/csv.js";
@@ -274,7 +276,7 @@ describe("attendance CSV export", () => {
     assert.equal(escapeCsvCell("@cmd"), "'@cmd");
     assert.equal(escapeCsvCell('He said "hi", ok'), '"He said ""hi"", ok"');
 
-    const csv = buildAttendanceFeedbackCsv([
+    const csv = ATTENDANCE_CSV_HEADER_LINE + buildAttendanceCsvLines([
       {
         name: "=Evil, Asha",
         email: "asha@nith.ac.in",
@@ -317,7 +319,8 @@ describe("attendance CSV export", () => {
       (e) => e.statusCode === 403
     );
 
-    const { filename, csv } = await qr.exportEventAttendanceCsv(ENDED_1, { id: ORG_ID, role: "ORGANIZER" });
+    const { filename, chunks } = await qr.exportEventAttendanceCsv(ENDED_1, { id: ORG_ID, role: "ORGANIZER" });
+    const csv = (await Array.fromAsync(chunks)).join("");
     assert.equal(filename, `attendance-${ENDED_1}.csv`);
     const lines = csv.trim().split("\r\n");
     assert.equal(lines.length, 3);
@@ -327,13 +330,15 @@ describe("attendance CSV export", () => {
 
     // Controller sets text/csv headers and sends raw CSV
     const headers = {};
-    let sent = null;
-    const res = {
-      statusCode: 0,
-      set(k, v) { headers[k] = v; },
-      status(c) { this.statusCode = c; return this; },
-      send(body) { sent = body; return this; },
-    };
+    let sent = "";
+    const res = new Writable({
+      write(chunk, _encoding, done) {
+        sent += chunk;
+        done();
+      },
+    });
+    res.set = (k, v) => { headers[k] = v; };
+    res.status = (c) => { res.statusCode = c; return res; };
     const controller = createQrController({ qrService: qr });
     await controller.exportEventAttendanceCsv(
       { params: { eventId: ENDED_1 }, user: { id: ORG_ID, role: "ORGANIZER" } },

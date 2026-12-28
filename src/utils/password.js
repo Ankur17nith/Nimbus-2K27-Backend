@@ -1,4 +1,5 @@
 import { randomBytes, scrypt, timingSafeEqual } from "node:crypto";
+import { HttpError } from "./httpError.js";
 
 /**
  * Password hashing for email sign-in, using Node's built-in scrypt (no extra dependency).
@@ -15,7 +16,41 @@ const P = 1;
 const KEY_LENGTH = 64;
 const MAX_N = 1 << 20; // never trust a stored cost beyond this
 
-function derive(password, salt, n, r, p, keyLength) {
+// Each hash takes 16 MB and one of the four threads that Node also uses for DNS and files.
+// One thread stays free. Whoever finds the queue full is told to try again.
+const MAX_RUNNING = 3;
+const MAX_WAITING = 100;
+
+/** Runs at most `running` tasks at a time and refuses new ones when `waiting` are queued. */
+export function createTaskLimit({ running = MAX_RUNNING, waiting = MAX_WAITING } = {}) {
+  let active = 0;
+  const queue = [];
+
+  return async function run(task) {
+    if (active < running) {
+      active += 1;
+    } else {
+      if (queue.length >= waiting) {
+        throw new HttpError(503, "The server is busy. Please try again in a moment", "SERVER_BUSY");
+      }
+      // The task that ends hands over its place, so `active` stays the same.
+      await new Promise((resolve) => queue.push(resolve));
+    }
+    try {
+      return await task();
+    } finally {
+      const next = queue.shift();
+      if (next) next();
+      else active -= 1;
+    }
+  };
+}
+
+const limit = createTaskLimit();
+
+const derive = (...args) => limit(() => runScrypt(...args));
+
+function runScrypt(password, salt, n, r, p, keyLength) {
   return new Promise((resolve, reject) => {
     scrypt(
       password.normalize("NFKC"),
@@ -36,6 +71,7 @@ export async function hashPassword(password) {
 
 /**
  * Constant-time check. Returns false (never throws) for a malformed stored hash.
+ * Throws SERVER_BUSY when too many checks are waiting: that is not a wrong password.
  * @param {string} password
  * @param {string | null | undefined} stored
  */
@@ -58,7 +94,8 @@ export async function verifyPassword(password, stored) {
   try {
     const actual = await derive(password, salt, n, r, p, expected.length);
     return timingSafeEqual(actual, expected);
-  } catch {
+  } catch (err) {
+    if (err instanceof HttpError) throw err;
     return false;
   }
 }

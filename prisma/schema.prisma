@@ -131,6 +131,9 @@ model User {
   clubRankingsUpdated   EventClubRanking[]     @relation("RankingUpdater")
   feedback              EventFeedback[]
 
+  // Search by any part of the text (extension pg_trgm)
+  @@index([name(ops: raw("gin_trgm_ops"))], type: Gin)
+  @@index([email(ops: raw("gin_trgm_ops"))], type: Gin)
   @@map("users")
 }
 
@@ -145,6 +148,7 @@ model StudentProfile {
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
+  @@index([rollNumber(ops: raw("gin_trgm_ops"))], type: Gin)
   @@map("student_profiles")
 }
 
@@ -261,6 +265,9 @@ model Event {
   @@index([status, startTime, id]) // issue 3: (status, start_time) + id for stable cursor paging
   @@index([createdById])
   @@index([clubId])
+  @@index([title(ops: raw("gin_trgm_ops"))], type: Gin)
+  @@index([description(ops: raw("gin_trgm_ops"))], type: Gin)
+  @@index([venue(ops: raw("gin_trgm_ops"))], type: Gin)
   @@map("events")
 }
 
@@ -365,7 +372,7 @@ model PointsLedger {
   reversedBy    PointsLedger? @relation("LedgerReversal")
 
   @@index([userId, createdAt(sort: Desc)])
-  @@index([eventId]) // issue 6
+  @@index([eventId, reason]) // issue 6
   @@index([attendanceId])
   @@map("points_ledger")
 }

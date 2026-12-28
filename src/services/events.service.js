@@ -1,14 +1,6 @@
+import { getDb as defaultGetDb } from "../lib/db.js";
 import { HttpError } from "../utils/httpError.js";
 import { encodeCursor } from "../validators/events.validator.js";
-
-/**
- * Lazily resolves the shared Prisma client so unit tests can inject a mock
- * without requiring generated Prisma artifacts on disk.
- */
-async function defaultGetDb() {
-  const mod = await import("../lib/prisma.js");
-  return mod.prisma;
-}
 
 /**
  * Derives the student-facing display status from DB status and server UTC time.

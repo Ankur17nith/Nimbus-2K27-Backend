@@ -1,4 +1,4 @@
-import { issueDeviceToken, isDeviceTokenValid } from "../src/utils/deviceToken.js";
+import { issueDeviceToken, readDeviceToken } from "../src/utils/deviceToken.js";
 import { validateVerifyEmailBody } from "../src/validators/auth.validator.js";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
@@ -569,12 +569,13 @@ describe("lockout resistance", () => {
   const SECRET = "s".repeat(48);
 
   it("accepts a device token only for its own email, until it expires", () => {
-    const token = issueDeviceToken("Owner@b.co", SECRET, T0);
-    assert.ok(isDeviceTokenValid(token, "owner@b.co", SECRET, T0));
-    assert.ok(!isDeviceTokenValid(token, "other@b.co", SECRET, T0));
-    assert.ok(!isDeviceTokenValid(token, "owner@b.co", "x".repeat(48), T0));
-    assert.ok(!isDeviceTokenValid(token, "owner@b.co", SECRET, new Date(T0.getTime() + 181 * 864e5)));
-    assert.ok(!isDeviceTokenValid("junk", "owner@b.co", SECRET, T0));
+    const token = issueDeviceToken({ email: "Owner@b.co", tokenVersion: 3 }, SECRET, T0);
+    assert.equal(readDeviceToken(token, "owner@b.co", SECRET, T0), 3);
+    assert.equal(readDeviceToken(token.replace(".3.", ".4."), "owner@b.co", SECRET, T0), null);
+    assert.equal(readDeviceToken(token, "other@b.co", SECRET, T0), null);
+    assert.equal(readDeviceToken(token, "owner@b.co", "x".repeat(48), T0), null);
+    assert.equal(readDeviceToken(token, "owner@b.co", SECRET, new Date(T0.getTime() + 181 * 864e5)), null);
+    assert.equal(readDeviceToken("junk", "owner@b.co", SECRET, T0), null);
   });
 
   it("reads codes regardless of case, spaces and hyphens, and rejects 6 digits", () => {

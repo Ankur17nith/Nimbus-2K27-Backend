@@ -1,10 +1,10 @@
+import { getDb as defaultGetDb } from "../lib/db.js";
 import { HttpError } from "../utils/httpError.js";
+import { encodeCursor } from "../validators/events.validator.js";
+import { pointsChanged } from "./pointsChanges.js";
 import { canManageEvent } from "./qr.service.js";
 
-async function defaultGetDb() {
-  const mod = await import("../lib/prisma.js");
-  return mod.prisma;
-}
+const MAX_MANAGED_EVENTS = 500;
 
 function formatAdminEvent(event) {
   return {
@@ -140,14 +140,19 @@ export function createAdminEventsService({
 
   return {
     /**
-     * Lists events that the organizer/admin can manage (including DRAFTs).
+     * Lists events that the organizer/admin can manage (including DRAFTs), by start time.
+     * With a limit they come in pages. Without one, the newest events come at once,
+     * because released apps do not ask for pages.
      * @param {{ id: string, role?: string }} actor
+     * @param {{ limit?: number, cursor?: { startTime: Date, id: string } }} [page]
      */
-    async listManageableEvents(actor) {
+    async listManageableEvents(actor, { limit, cursor } = {}) {
       const role = requireOrganizerOrAdmin(actor);
       const db = await getDb();
+      const size = limit ?? MAX_MANAGED_EVENTS;
+      const order = limit ? "asc" : "desc";
 
-      const where =
+      const mine =
         role === "ADMIN"
           ? {}
           : {
@@ -156,16 +161,38 @@ export function createAdminEventsService({
                 { organizers: { some: { userId: actor.id } } },
               ],
             };
+      const where = cursor
+        ? {
+            AND: [
+              mine,
+              {
+                OR: [
+                  { startTime: { gt: cursor.startTime } },
+                  { startTime: cursor.startTime, id: { gt: cursor.id } },
+                ],
+              },
+            ],
+          }
+        : mine;
 
       const rows = await db.event.findMany({
         where,
-        orderBy: [{ startTime: "asc" }, { id: "asc" }],
+        orderBy: [{ startTime: order }, { id: order }],
+        take: size + 1,
         select: ADMIN_EVENT_SELECT,
       });
+      const hasMore = rows.length > size;
+      const page = rows.slice(0, size);
+      if (!limit) page.reverse();
 
       return {
         serverTime: now().toISOString(),
-        items: rows.map(formatAdminEvent),
+        items: page.map(formatAdminEvent),
+        pagination: {
+          limit: size,
+          hasMore,
+          nextCursor: limit && hasMore ? encodeCursor(page.at(-1)) : null,
+        },
       };
     },
 
@@ -428,20 +455,21 @@ export function createAdminEventsService({
             },
             select: { id: true, userId: true, amount: true },
           });
-          for (const entry of awards) {
-            await tx.pointsLedger.create({
-              data: {
-                userId: entry.userId,
-                amount: -entry.amount,
-                reason: "REVERSAL",
-                note: "Event cancelled",
-                eventId,
-                awardedById: actor.id,
-                reversesEntryId: entry.id,
-                idempotencyKey: `cancel-reversal:${entry.id}`,
-              },
-            });
-          }
+          // One statement: a large event has more rows than fit in the time limit one by one.
+          // An entry that an admin reversed at this moment is skipped.
+          await tx.pointsLedger.createMany({
+            data: awards.map((entry) => ({
+              userId: entry.userId,
+              amount: -entry.amount,
+              reason: "REVERSAL",
+              note: "Event cancelled",
+              eventId,
+              awardedById: actor.id,
+              reversesEntryId: entry.id,
+              idempotencyKey: `cancel-reversal:${entry.id}`,
+            })),
+            skipDuplicates: true,
+          });
         }
 
         return tx.event.findUnique({
@@ -449,6 +477,8 @@ export function createAdminEventsService({
           select: ADMIN_EVENT_SELECT,
         });
       });
+
+      pointsChanged();
 
       return { event: formatAdminEvent(cancelled) };
     },

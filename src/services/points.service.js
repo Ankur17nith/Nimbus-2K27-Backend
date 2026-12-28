@@ -1,4 +1,6 @@
+import { getDb as defaultGetDb } from "../lib/db.js";
 import { HttpError } from "../utils/httpError.js";
+import { pointsChanged } from "./pointsChanges.js";
 import { canManageEvent } from "./qr.service.js";
 
 export const ATTENDANCE_POINTS = 15;
@@ -95,11 +97,6 @@ export function calculateWinnerBonuses({ tier = "STANDARD", mode, winners }) {
   }
 
   return results;
-}
-
-async function defaultGetDb() {
-  const mod = await import("../lib/prisma.js");
-  return mod.prisma;
 }
 
 function formatLedgerEntry(row) {
@@ -212,9 +209,10 @@ export async function awardFeedbackPoints(tx, { userId, event }) {
  *
  * @param {any} tx
  * @param {string} userId
+ * @returns {Promise<boolean>} whether this was the first
  */
 export async function awardSignInPoints(tx, userId) {
-  await tx.pointsLedger.createMany({
+  const added = await tx.pointsLedger.createMany({
     data: [
       {
         userId,
@@ -226,6 +224,7 @@ export async function awardSignInPoints(tx, userId) {
     ],
     skipDuplicates: true,
   });
+  return added.count > 0;
 }
 
 /**
@@ -286,6 +285,35 @@ function buildWinnerNote({ mode, rank, teamName, eventTitle, customNote }) {
   const teamPart = teamName ? ` (${teamName})` : "";
   const base = `${label}${teamPart} — ${eventTitle}`;
   return customNote ? `${base}: ${customNote}` : base;
+}
+
+/** One ledger row for every member of every winning entry. */
+function winnerAwards(event, input, calculated, actor) {
+  return calculated.flatMap((item) => {
+    const note = buildWinnerNote({
+      mode: input.mode,
+      rank: item.rank,
+      teamName: item.teamName,
+      eventTitle: event.title,
+      customNote: input.note,
+    });
+    return item.userIds.map((userId) => ({
+      userId,
+      amount: item.bonus,
+      reason: "WINNER_BONUS",
+      note,
+      eventId: event.id,
+      awardedById: actor.id,
+      ...(input.idempotencyKey
+        ? { idempotencyKey: `${input.idempotencyKey}:${event.id}:${userId}` }
+        : {}),
+    }));
+  });
+}
+
+async function createEntries(tx, data) {
+  const rows = await tx.pointsLedger.createManyAndReturn({ data, select: LEDGER_ENTRY_SELECT });
+  return rows.map(formatLedgerEntry);
 }
 
 /** Serialises result changes for one event until the transaction ends. */
@@ -467,34 +495,7 @@ export function createPointsService({ getDb = defaultGetDb, now = () => new Date
           );
         }
 
-        const created = [];
-        for (const item of calculated) {
-          const note = buildWinnerNote({
-            mode: input.mode,
-            rank: item.rank,
-            teamName: item.teamName,
-            eventTitle: event.title,
-            customNote: input.note,
-          });
-          for (const userId of item.userIds) {
-            const row = await tx.pointsLedger.create({
-              data: {
-                userId,
-                amount: item.bonus,
-                reason: "WINNER_BONUS",
-                note,
-                eventId: event.id,
-                awardedById: actor.id,
-                ...(input.idempotencyKey
-                  ? { idempotencyKey: `${input.idempotencyKey}:${event.id}:${userId}` }
-                  : {}),
-              },
-              select: LEDGER_ENTRY_SELECT,
-            });
-            created.push(formatLedgerEntry(row));
-          }
-        }
-        return created;
+        return createEntries(tx, winnerAwards(event, input, calculated, actor));
       };
 
       let entries;
@@ -507,6 +508,7 @@ export function createPointsService({ getDb = defaultGetDb, now = () => new Date
         }
         throw err;
       }
+      pointsChanged();
 
       return {
         eventId: event.id,
@@ -547,58 +549,34 @@ export function createPointsService({ getDb = defaultGetDb, now = () => new Date
           select: LEDGER_ENTRY_SELECT,
         });
 
-        const reversals = [];
-        for (const original of activeBonuses) {
-          const rev = await tx.pointsLedger.create({
-            data: {
-              userId: original.userId,
-              amount: -original.amount,
-              reason: "REVERSAL",
-              note: input.note
-                ? `Result revision: ${input.note}`
-                : `Result revision for event ${event.title}`,
-              eventId: original.eventId,
-              awardedById: actor.id,
-              reversesEntryId: original.id,
-            },
-            select: LEDGER_ENTRY_SELECT,
-          });
-          reversals.push(formatLedgerEntry(rev));
-        }
+        await tx.pointsLedger.createMany({
+          data: activeBonuses.map((original) => ({
+            userId: original.userId,
+            amount: -original.amount,
+            reason: "REVERSAL",
+            note: input.note
+              ? `Result revision: ${input.note}`
+              : `Result revision for event ${event.title}`,
+            eventId: original.eventId,
+            awardedById: actor.id,
+            reversesEntryId: original.id,
+          })),
+        });
 
-        const entries = [];
-        for (const item of calculated) {
-          const note = buildWinnerNote({
-            mode: input.mode,
-            rank: item.rank,
-            teamName: item.teamName,
-            eventTitle: event.title,
-            customNote: input.note,
-          });
-          for (const userId of item.userIds) {
-            const row = await tx.pointsLedger.create({
-              data: {
-                userId,
-                amount: item.bonus,
-                reason: "WINNER_BONUS",
-                note,
-                eventId: event.id,
-                awardedById: actor.id,
-              },
-              select: LEDGER_ENTRY_SELECT,
-            });
-            entries.push(formatLedgerEntry(row));
-          }
-        }
-
-        return { reversals, entries };
+        // A key belongs to the first declaration, so a revision does not use it.
+        const entries = await createEntries(
+          tx,
+          winnerAwards(event, { ...input, idempotencyKey: null }, calculated, actor)
+        );
+        return { reversedCount: activeBonuses.length, entries };
       });
+      pointsChanged();
 
       return {
         eventId: event.id,
         tier: String(event.pointTier ?? "STANDARD").toLowerCase(),
         mode: input.mode.toLowerCase(),
-        reversedCount: result.reversals.length,
+        reversedCount: result.reversedCount,
         awardsCount: result.entries.length,
         entries: result.entries,
       };
@@ -654,6 +632,7 @@ export function createPointsService({ getDb = defaultGetDb, now = () => new Date
           select: LEDGER_ENTRY_SELECT,
         });
 
+        pointsChanged();
         const totalPoints = await getUserTotalPoints(original.userId, db);
 
         return {

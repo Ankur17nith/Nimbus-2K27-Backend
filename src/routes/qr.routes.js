@@ -1,8 +1,10 @@
 import express from "express";
 import { requireAuth } from "../middleware/auth.middleware.js";
 import {
+  attendeesRateLimiter,
   presenterCodeRateLimiter,
   presenterSessionRateLimiter,
+  qrRenderRateLimiter,
   scanIpRateLimiter,
   scanUserRateLimiter,
 } from "../middleware/rateLimit.middleware.js";
@@ -49,7 +51,12 @@ router.get(
   presenterCodeRateLimiter,
   getAttendanceCount
 );
-router.get("/events/:eventId/attendance", requireAuth, getEventAttendees);
+router.get(
+  "/events/:eventId/attendance",
+  requireAuth,
+  attendeesRateLimiter,
+  getEventAttendees
+);
 router.get(
   "/events/:eventId/attendance/export",
   requireAuth,
@@ -76,6 +83,6 @@ router.post(
   scanIpRateLimiter,
   scan
 );
-router.get("/qr/render", requireAuth, renderQr);
+router.get("/qr/render", requireAuth, qrRenderRateLimiter, renderQr);
 
 export default router;

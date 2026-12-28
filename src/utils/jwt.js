@@ -242,6 +242,18 @@ export function resetFirebaseJwksCache() {
   firebaseJwksCache.reset();
 }
 
+/** Reading a key is slow, so each one is read once. An old key goes away with its key set. */
+const publicKeys = new WeakMap();
+
+function publicKeyOf(jwk) {
+  let key = publicKeys.get(jwk);
+  if (!key) {
+    key = createPublicKey({ key: jwk, format: "jwk" });
+    publicKeys.set(jwk, key);
+  }
+  return key;
+}
+
 async function verifyRs256Jwt(idToken, getJwks) {
   if (typeof idToken !== "string" || idToken.length > 8192) {
     return { ok: false, reason: "MALFORMED" };
@@ -283,11 +295,10 @@ async function verifyRs256Jwt(idToken, getJwks) {
 
   let signatureValid = false;
   try {
-    const publicKey = createPublicKey({ key: jwk, format: "jwk" });
     const verifier = createVerify("RSA-SHA256");
     verifier.update(`${headerSeg}.${payloadSeg}`);
     verifier.end();
-    signatureValid = verifier.verify(publicKey, Buffer.from(sigSeg, "base64url"));
+    signatureValid = verifier.verify(publicKeyOf(jwk), Buffer.from(sigSeg, "base64url"));
   } catch {
     signatureValid = false;
   }

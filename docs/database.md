@@ -2,7 +2,7 @@
 
 PostgreSQL schema, migrations, seeding and local reset runbook (Prisma 7, config in `prisma7.config.ts`).
 
-**Synced through migration:** `20261227110100_sign_in_points_for_existing_users`. The source of truth is `prisma/schema.prisma` plus the SQL in `prisma/migrations/`.
+**Synced through migration:** `20261228090000_search_and_points_indexes`. The source of truth is `prisma/schema.prisma` plus the SQL in `prisma/migrations/`.
 
 ## Conventions
 
@@ -123,6 +123,7 @@ ADMIN_EMAIL=you@example.com ADMIN_PASSWORD='12+ characters' npm run seed:admin
 9. `20261227100000_feedback_points`: `feedback` value in `points_reason`
 10. `20261227110000_sign_in_points`: `sign_in` value in `points_reason`
 11. `20261227110100_sign_in_points_for_existing_users`: the same points for accounts that signed in before
+12. `20261228090000_search_and_points_indexes`: extension `pg_trgm` with search indexes on names, emails, roll numbers and event texts; `points_ledger(event_id, reason)` replaces the index on `event_id`
 
 > Never edit an applied migration. Create a new one with `npx prisma migrate dev --name <change>` (add `--create-only` when you need raw SQL constraints).
 

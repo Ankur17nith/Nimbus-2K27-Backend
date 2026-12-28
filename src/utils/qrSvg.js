@@ -411,6 +411,11 @@ export function generateQrMatrix(text) {
   return bestGrid.modules.map((row) => Array.from(row, (v) => v === 1));
 }
 
+const COLOR = /^#[0-9a-f]{3,8}$/i;
+const MAX_CACHED = 32;
+/** @type {Map<string, string>} the newest images, because a screen asks for the same one again */
+const images = new Map();
+
 /**
  * Converts a QR string into a crisp, scalable SVG image string.
  * @param {string} text
@@ -421,6 +426,13 @@ export function renderQrSvg(
   text,
   { size = 256, margin = 4, darkColor = "#000000", lightColor = "#ffffff" } = {}
 ) {
+  if (!COLOR.test(darkColor) || !COLOR.test(lightColor)) {
+    throw new Error("QR colors must look like #000000");
+  }
+  const cacheKey = JSON.stringify([text, size, margin, darkColor, lightColor]);
+  const cached = images.get(cacheKey);
+  if (cached) return cached;
+
   const matrix = generateQrMatrix(text);
   const modulesCount = matrix.length;
   const totalUnits = modulesCount + margin * 2;
@@ -434,12 +446,15 @@ export function renderQrSvg(
     }
   }
 
-  return [
+  const svg = [
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${totalUnits} ${totalUnits}" width="${size}" height="${size}" shape-rendering="crispEdges" role="img" aria-label="QR Code">`,
     `<rect width="${totalUnits}" height="${totalUnits}" fill="${lightColor}"/>`,
     `<path d="${paths.join("")}" fill="${darkColor}"/>`,
     `</svg>`,
   ].join("");
+  images.set(cacheKey, svg);
+  if (images.size > MAX_CACHED) images.delete(images.keys().next().value);
+  return svg;
 }
 
 /**
@@ -449,6 +464,10 @@ export function renderQrSvg(
  * @returns {string}
  */
 export function renderQrSvgDataUri(text, options) {
-  const svg = renderQrSvg(text, options);
+  return svgDataUri(renderQrSvg(text, options));
+}
+
+/** @param {string} svg */
+export function svgDataUri(svg) {
   return `data:image/svg+xml;base64,${Buffer.from(svg, "utf8").toString("base64")}`;
 }

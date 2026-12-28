@@ -36,6 +36,11 @@ describe("security.middleware", () => {
     assert.equal(res.headers["X-Content-Type-Options"], "nosniff");
     assert.equal(res.headers["X-Frame-Options"], "DENY");
     assert.equal(res.headers["Referrer-Policy"], "no-referrer");
+    assert.equal(
+      res.headers["Content-Security-Policy"],
+      "default-src 'none'; frame-ancestors 'none'"
+    );
+    assert.equal(res.headers["Strict-Transport-Security"], undefined);
   });
 
   it("handles CORS origins and OPTIONS preflight cleanly", () => {
@@ -56,6 +61,7 @@ describe("security.middleware", () => {
     assert.equal(next1, true);
     assert.equal(allowedRes.headers["Access-Control-Allow-Origin"], "https://app.nimbus.local");
     assert.equal(allowedRes.headers.Vary, "Origin");
+    assert.doesNotMatch(allowedRes.headers["Access-Control-Allow-Headers"], /x-dev-/);
 
     const blockedRes = makeRes();
     prodCors(

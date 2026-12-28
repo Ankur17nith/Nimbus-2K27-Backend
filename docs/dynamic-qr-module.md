@@ -159,6 +159,9 @@ Send the scanned text as `payload`. On `QR_CODE_EXPIRED` keep the camera open an
 - **Screenshots can be shared within the window.** A code is valid for at most `rotation + grace`
   (default 25 s), which is what rotation buys. It cannot stop a friend scanning a photo sent in that time;
   that would need location or per-device checks, which are out of scope.
+- **Device IDs are only a hint.** The phone sends its own ID, so a changed app can send another one. The
+  one-phone rule stops casual sharing, not a determined cheat. Proof would need Play Integrity / App Attest.
+  Organizers should compare the live count with the people in the room.
 - **Revocation is not instant by one millisecond:** a scan already past the revoked check when the organizer
   revokes can still complete. Scans that start after the revoke commits are refused.
 - **Changing `QR_SIGNING_SECRET` invalidates all live sessions** (their codes stop verifying). Start new

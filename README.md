@@ -25,7 +25,11 @@ to point at a migrated database with "test" in its URL. They delete its data.
 - Run `npx prisma migrate deploy` before starting the new version.
 - `GET /api/v1/health` answers 503 when the database is unreachable. Use it for health checks.
 - Behind a proxy, set `TRUST_PROXY=true`, or all users share one rate limit.
-- Rate limits and their counters are per process.
+- Rate limits, wrong-code counters and the short caches (accounts 5 s, students leaderboard 15 s)
+  live in the memory of one process. Run one instance, or move them to shared storage first.
+- Docker Compose opens the API to this computer only. Set `BACKEND_BIND=0.0.0.0` to reach it from
+  a phone on the same Wi-Fi. Set `POSTGRES_PASSWORD` before the database is created.
+- Expired sign-in tokens and codes are deleted once a day by the server itself.
 
 ## Conventions
 

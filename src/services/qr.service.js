@@ -1,3 +1,4 @@
+import { getDb as defaultGetDb } from "../lib/db.js";
 import { withStudyDetails } from "./rollNumber.service.js";
 import { randomUUID } from "node:crypto";
 
@@ -11,16 +12,9 @@ import {
   windowFor,
 } from "../utils/qrToken.js";
 import { renderQrSvgDataUri } from "../utils/qrSvg.js";
-import { buildAttendanceFeedbackCsv } from "../utils/csv.js";
+import { ATTENDANCE_CSV_HEADER_LINE, buildAttendanceCsvLines } from "../utils/csv.js";
 
-/**
- * Lazily resolves the shared Prisma client so unit tests can inject a mock
- * without requiring generated Prisma artifacts on disk.
- */
-async function defaultGetDb() {
-  const mod = await import("../lib/prisma.js");
-  return mod.prisma;
-}
+const EXPORT_BATCH = 500;
 
 /**
  * True when the actor may manage this event: an admin, or an ORGANIZER who
@@ -37,6 +31,14 @@ export function canManageEvent(actor, event) {
   return Array.isArray(event.organizers) && event.organizers.length > 0;
 }
 
+/** The attendance points a row still holds. A reversal's amount is negative. */
+function pointsOf(row) {
+  return (row.points ?? []).reduce(
+    (sum, entry) => sum + (entry.amount ?? 0) + (entry.reversedBy?.amount ?? 0),
+    0
+  );
+}
+
 function toIso(ms) {
   return new Date(ms).toISOString();
 }
@@ -50,8 +52,16 @@ function toIso(ms) {
  * @param {{ secret: string, rotationMs: number, graceMs: number, rotationSeconds: number, graceSeconds: number }} config
  * @param {Date} now
  * @param {{ attendanceCount?: number, sessionAttendanceCount?: number } | null} [counts]
+ * @param {{ includeSvg?: boolean }} [options] the app draws the code itself, so an image
+ *   is only made for a caller that asks
  */
-export function buildCodeBundle(session, config, now, counts = null) {
+export function buildCodeBundle(
+  session,
+  config,
+  now,
+  counts = null,
+  { includeSvg = false } = {}
+) {
   const nowMs = now.getTime();
   const timing = { rotationMs: config.rotationMs, graceMs: config.graceMs };
   const key = deriveSessionKey(config.secret, session.id);
@@ -63,7 +73,7 @@ export function buildCodeBundle(session, config, now, counts = null) {
     const payload = signCode(key, session.id, c);
     return {
       payload,
-      svgDataUri: renderQrSvgDataUri(payload),
+      ...(includeSvg ? { svgDataUri: renderQrSvgDataUri(payload) } : {}),
       validFrom: toIso(w.validFromMs),
       rotatesAt: toIso(w.rotatesAtMs),
       acceptedUntil: toIso(w.acceptedUntilMs),
@@ -177,8 +187,9 @@ export function createQrService({
      *
      * @param {string} eventId
      * @param {{ id: string, role?: string }} actor
+     * @param {{ includeSvg?: boolean }} [options]
      */
-    async startSession(eventId, actor) {
+    async startSession(eventId, actor, options) {
       requireActor(actor);
       const db = await getDb();
       const config = getConfig();
@@ -223,7 +234,7 @@ export function createQrService({
       });
 
       const counts = await loadLiveCounts(db, eventId, session.id);
-      return buildCodeBundle(session, config, currentTime, counts);
+      return buildCodeBundle(session, config, currentTime, counts, options);
     },
 
     /**
@@ -232,8 +243,9 @@ export function createQrService({
      *
      * @param {string} eventId
      * @param {{ id: string, role?: string }} actor
+     * @param {{ includeSvg?: boolean }} [options]
      */
-    async getActiveSession(eventId, actor) {
+    async getActiveSession(eventId, actor, options) {
       requireActor(actor);
       const db = await getDb();
       const config = getConfig();
@@ -267,7 +279,7 @@ export function createQrService({
       const counts = await loadLiveCounts(db, eventId, session.id);
       return {
         active: true,
-        ...buildCodeBundle(session, config, currentTime, counts),
+        ...buildCodeBundle(session, config, currentTime, counts, options),
       };
     },
 
@@ -275,8 +287,9 @@ export function createQrService({
      * The code the presenter screen should show right now (plus live attendance count).
      * @param {string} sessionId
      * @param {{ id: string, role?: string }} actor
+     * @param {{ includeSvg?: boolean }} [options]
      */
-    async getCurrentCode(sessionId, actor) {
+    async getCurrentCode(sessionId, actor, options) {
       requireActor(actor);
       const db = await getDb();
       const config = getConfig();
@@ -287,7 +300,7 @@ export function createQrService({
       if (session.expiresAt <= currentTime) throw qrError("QR_SESSION_EXPIRED");
 
       const counts = await loadLiveCounts(db, session.eventId, session.id);
-      return buildCodeBundle(session, config, currentTime, counts);
+      return buildCodeBundle(session, config, currentTime, counts, options);
     },
 
     /**
@@ -443,7 +456,8 @@ export function createQrService({
             },
           },
         }),
-        typeof db.pointsLedger?.aggregate === "function"
+        // The same on every page, so only the first one adds it up.
+        offset === 0 && typeof db.pointsLedger?.aggregate === "function"
           ? db.pointsLedger.aggregate({
               // Attendance awards and their reversals. Winner bonuses stay out.
               where: {
@@ -455,25 +469,17 @@ export function createQrService({
               },
               _sum: { amount: true },
             })
-          : Promise.resolve({ _sum: { amount: 0 } }),
+          : null,
       ]);
 
       const total = filteredTotal ?? totalAttendees;
       const items = rows.map((row) => {
-        const pointsAwarded = Array.isArray(row.points)
-          ? row.points.reduce(
-              // A reversal's amount is negative.
-              (sum, entry) => sum + (entry.amount ?? 0) + (entry.reversedBy?.amount ?? 0),
-              0
-            )
-          : 0;
-
         const student = withStudyDetails(row.user.studentProfile, currentTime);
         return {
           attendanceId: row.id,
           markedAt: row.markedAt.toISOString(),
           qrSessionId: row.qrSessionId,
-          pointsAwarded,
+          pointsAwarded: pointsOf(row),
           user: {
             id: row.user.id,
             name: row.user.name,
@@ -495,7 +501,7 @@ export function createQrService({
         },
         summary: {
           totalAttendees,
-          totalPointsAwarded: ledgerAgg?._sum?.amount ?? 0,
+          totalPointsAwarded: offset === 0 ? (ledgerAgg?._sum?.amount ?? 0) : null,
         },
         items,
         pagination: {
@@ -510,8 +516,10 @@ export function createQrService({
     /**
      * Exports every attendee of an event joined with their feedback (if any) as CSV.
      * Allowed for the event's creator, assigned organizers, and admins.
+     * The text comes in parts, so a large event does not have to fit in memory.
      * @param {string} eventId
      * @param {{ id: string, role?: string }} actor
+     * @returns {Promise<{ filename: string, chunks: AsyncGenerator<string> }>}
      */
     async exportEventAttendanceCsv(eventId, actor) {
       requireActor(actor);
@@ -519,77 +527,79 @@ export function createQrService({
 
       await loadEventForActor(db, eventId, actor, { title: true });
 
-      const [attendanceRows, feedbackRows] = await Promise.all([
-        db.attendance.findMany({
-          where: { eventId },
-          orderBy: [{ markedAt: "asc" }, { id: "asc" }],
-          select: {
-            id: true,
-            userId: true,
-            markedAt: true,
-            user: {
-              select: {
-                name: true,
-                email: true,
-                studentProfile: {
-                  select: {
-                    rollNumber: true,
-                    department: true,
-                    yearOfStudy: true,
-                  },
-                },
-              },
-            },
-            points: {
-              where: { reason: "ATTENDANCE" },
-              select: {
-                amount: true,
-                reversedBy: { select: { amount: true } },
-              },
-            },
-          },
-        }),
-        db.eventFeedback.findMany({
-          where: { eventId },
-          select: {
-            userId: true,
-            rating: true,
-            options: true,
-            comment: true,
-          },
-        }),
-      ]);
-
-      const feedbackByUser = new Map(feedbackRows.map((fb) => [fb.userId, fb]));
-      const rows = attendanceRows.map((row) => {
-        const points = Array.isArray(row.points)
-          ? row.points.reduce(
-              (sum, entry) => sum + (entry.amount ?? 0) + (entry.reversedBy?.amount ?? 0),
-              0
-            )
-          : 0;
-        const fb = feedbackByUser.get(row.userId);
-        const student = withStudyDetails(row.user.studentProfile, now());
-        return {
-          name: row.user.name,
-          email: row.user.email,
-          rollNumber: student?.rollNumber ?? null,
-          department: student?.department ?? null,
-          yearOfStudy: student?.yearOfStudy ?? null,
-          markedAt: row.markedAt,
-          points,
-          rating: fb?.rating ?? null,
-          feedbackOptions: fb?.options ?? null,
-          comment: fb?.comment ?? null,
-        };
-      });
-
       return {
         filename: `attendance-${eventId}.csv`,
-        csv: buildAttendanceFeedbackCsv(rows),
+        chunks: exportChunks(db, eventId, now()),
       };
     },
   };
+}
+
+async function* exportChunks(db, eventId, currentTime) {
+  let last = null;
+  let header = ATTENDANCE_CSV_HEADER_LINE;
+  for (;;) {
+    const attendanceRows = await db.attendance.findMany({
+      where: {
+        eventId,
+        ...(last
+          ? {
+              OR: [
+                { markedAt: { gt: last.markedAt } },
+                { markedAt: last.markedAt, id: { gt: last.id } },
+              ],
+            }
+          : {}),
+      },
+      orderBy: [{ markedAt: "asc" }, { id: "asc" }],
+      take: EXPORT_BATCH,
+      select: {
+        id: true,
+        userId: true,
+        markedAt: true,
+        user: {
+          select: {
+            name: true,
+            email: true,
+            studentProfile: {
+              select: { rollNumber: true, department: true, yearOfStudy: true },
+            },
+          },
+        },
+        points: {
+          where: { reason: "ATTENDANCE" },
+          select: { amount: true, reversedBy: { select: { amount: true } } },
+        },
+      },
+    });
+    const feedbackRows = await db.eventFeedback.findMany({
+      where: { eventId, userId: { in: attendanceRows.map((row) => row.userId) } },
+      select: { userId: true, rating: true, options: true, comment: true },
+    });
+
+    const feedbackByUser = new Map(feedbackRows.map((fb) => [fb.userId, fb]));
+    const rows = attendanceRows.map((row) => {
+      const fb = feedbackByUser.get(row.userId);
+      const student = withStudyDetails(row.user.studentProfile, currentTime);
+      return {
+        name: row.user.name,
+        email: row.user.email,
+        rollNumber: student?.rollNumber ?? null,
+        department: student?.department ?? null,
+        yearOfStudy: student?.yearOfStudy ?? null,
+        markedAt: row.markedAt,
+        points: pointsOf(row),
+        rating: fb?.rating ?? null,
+        feedbackOptions: fb?.options ?? null,
+        comment: fb?.comment ?? null,
+      };
+    });
+
+    yield header + buildAttendanceCsvLines(rows);
+    header = "";
+    if (attendanceRows.length < EXPORT_BATCH) return;
+    last = attendanceRows.at(-1);
+  }
 }
 
 const defaultQrService = createQrService();
