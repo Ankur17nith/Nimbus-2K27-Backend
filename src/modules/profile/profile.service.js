@@ -4,6 +4,8 @@ import {
     getAttendedCountForUser,
     getTotalPointsForUser,
 } from "./profile.adapters.js";
+import { accountChanged } from "../../services/accountCache.js";
+import { pointsChanged } from "../../services/pointsChanges.js";
 import { withStudyDetails } from "../../services/rollNumber.service.js";
 import { AppError } from "./profile.validation.js";
 
@@ -127,13 +129,18 @@ async function queryVisibleMemberships(userId, client = prisma) {
 }
 
 export async function getMyProfile(userId, { limit, cursor } = {}) {
-    const user = await getActiveUserOrThrow(userId);
+    const history = getAttendanceHistoryForUser(userId, { limit, cursor });
+    // Most students fit on the first page, and then there is nothing left to count.
+    const count = history.then((page) =>
+        !cursor && !page.nextCursor ? page.items.length : getAttendedCountForUser(userId)
+    );
 
-    const [memberships, totalPoints, attendedCount, attendance] = await Promise.all([
+    const [user, memberships, totalPoints, attendedCount, attendance] = await Promise.all([
+        getActiveUserOrThrow(userId),
         queryVisibleMemberships(userId),
         getTotalPointsForUser(userId),
-        getAttendedCountForUser(userId),
-        getAttendanceHistoryForUser(userId, { limit, cursor }),
+        count,
+        history,
     ]);
 
     return {
@@ -249,6 +256,8 @@ export async function deleteMyAccount(userId) {
             },
         });
     });
+    accountChanged(userId);
+    pointsChanged();
 }
 
 export async function getMyMemberships(userId) {

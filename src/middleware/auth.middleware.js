@@ -1,5 +1,6 @@
 import { getAuthConfig } from "../config/auth.config.js";
 import { isDevOrTest } from "../config/runtimeEnv.js";
+import { findAccount } from "../services/accountCache.js";
 import { verifyAccessToken } from "../utils/jwt.js";
 
 /**
@@ -94,7 +95,14 @@ function verifyBearerHeader(authHeader, { getConfig = getAuthConfig, nowMs } = {
 async function checkAccount(findUser, req, res, next, tokenVersion) {
   try {
     const user = await findUser(req.user.id);
-    if (user && (!user.isActive || user.deletedAt !== null)) {
+    if (!user) {
+      return res.status(401).json({
+        success: false,
+        code: "UNAUTHENTICATED",
+        message: "Authenticated user not found",
+      });
+    }
+    if (!user.isActive || user.deletedAt !== null) {
       return res.status(403).json({
         success: false,
         code: "USER_INACTIVE",
@@ -102,7 +110,6 @@ async function checkAccount(findUser, req, res, next, tokenVersion) {
       });
     }
     if (
-      user &&
       typeof tokenVersion === "number" &&
       typeof user.tokenVersion === "number" &&
       user.tokenVersion !== tokenVersion
@@ -114,19 +121,13 @@ async function checkAccount(findUser, req, res, next, tokenVersion) {
       });
     }
     // The database decides the role, so a change applies to tokens already issued.
-    if (user?.role) req.user.role = user.role;
+    if (user.role) req.user.role = user.role;
+    // Services may skip their own check of the account.
+    req.accountChecked = true;
     return next();
   } catch (err) {
     return next(err);
   }
-}
-
-async function findAccount(id) {
-  const { prisma } = await import("../lib/prisma.js");
-  return prisma.user.findUnique({
-    where: { id },
-    select: { isActive: true, deletedAt: true, tokenVersion: true, role: true },
-  });
 }
 
 /**
