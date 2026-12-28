@@ -4,7 +4,8 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
+      # Only used when the database is created. Changing it later needs ALTER USER as well.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
       POSTGRES_DB: nimbus
     ports:
       # 5433 on your PC, so it does not clash with a locally installed PostgreSQL
@@ -26,10 +27,11 @@ services:
     env_file: .env
     environment:
       # "db" is the database service name; this overrides the value in .env
-      DATABASE_URL: postgresql://postgres:postgres@db:5432/nimbus?schema=public
+      DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD:-postgres}@db:5432/nimbus?schema=public
       PORT: 3000
     ports:
-      - "3000:3000"
+      # This computer only. A phone on the same Wi-Fi needs BACKEND_BIND=0.0.0.0 in .env
+      - "${BACKEND_BIND:-127.0.0.1}:3000:3000"
 
 volumes:
   db_data:
