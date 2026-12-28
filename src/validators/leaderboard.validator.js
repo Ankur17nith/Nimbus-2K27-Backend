@@ -1,3 +1,4 @@
+import { isDevOrTest } from "../config/runtimeEnv.js";
 import { HttpError } from "../utils/httpError.js";
 import { isValidUuid } from "./events.validator.js";
 
@@ -5,6 +6,8 @@ const DEFAULT_LEADERBOARD_LIMIT = 20;
 const MAX_LEADERBOARD_LIMIT = 100;
 const MAX_CLUB_NAME_LENGTH = 100;
 const MAX_DESCRIPTION_LENGTH = 500;
+const MAX_ORDERED_CLUBS = 200;
+const MAX_LOGO_URL_LENGTH = 500;
 const MAX_NOTE_LENGTH = 500;
 const MAX_MOVE_STEPS = 1000;
 const MAX_OFFSET = 100_000;
@@ -53,6 +56,21 @@ function parseOptionalNote(value) {
   return trimmed || null;
 }
 
+function parseLogoUrl(value) {
+  if (value === "") return null;
+  if (value.length > MAX_LOGO_URL_LENGTH) {
+    throw new HttpError(
+      400,
+      `Invalid request: 'logoUrl' must be at most ${MAX_LOGO_URL_LENGTH} characters`
+    );
+  }
+  const protocol = URL.canParse(value) ? new URL(value).protocol : null;
+  if (protocol !== "https:" && !(protocol === "http:" && isDevOrTest())) {
+    throw new HttpError(400, "Invalid request: 'logoUrl' must be an https:// address");
+  }
+  return value;
+}
+
 export function validateAddClubBody(body) {
   if (!body || typeof body !== "object" || Array.isArray(body)) {
     throw new HttpError(400, "Request body must be a JSON object");
@@ -89,7 +107,7 @@ export function validateAddClubBody(body) {
     if (typeof body.logoUrl !== "string") {
       throw new HttpError(400, "Invalid request: 'logoUrl' must be a string");
     }
-    logoUrl = body.logoUrl.trim() || null;
+    logoUrl = parseLogoUrl(body.logoUrl.trim());
   }
 
   if (body.initialPoints !== undefined || body.points !== undefined) {
@@ -187,6 +205,13 @@ export function validateTieOrderBody(body) {
   }
 
   const seen = new Set();
+  if (body.orderedClubIds.length > MAX_ORDERED_CLUBS) {
+    throw new HttpError(
+      400,
+      `Invalid request: 'orderedClubIds' must have at most ${MAX_ORDERED_CLUBS} clubs`
+    );
+  }
+
   const orderedClubIds = body.orderedClubIds.map((id, index) => {
     if (!isValidUuid(id)) {
       throw new HttpError(

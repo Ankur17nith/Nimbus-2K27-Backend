@@ -4,6 +4,8 @@ import { isValidUuid } from "./events.validator.js";
 const MAX_NOTE_LENGTH = 500;
 const MAX_TEAM_NAME_LENGTH = 100;
 const MAX_IDEMPOTENCY_KEY_LENGTH = 128;
+const MAX_WINNER_ENTRIES = 50;
+const MAX_TEAM_MEMBERS = 20;
 const DEFAULT_HISTORY_LIMIT = 20;
 const MAX_HISTORY_LIMIT = 100;
 const MAX_OFFSET = 100_000;
@@ -21,6 +23,12 @@ function parseWinnerEntry(entry, index, mode) {
       throw new HttpError(
         400,
         `Invalid request: 'winners[${index}].userIds' must contain at least one user ID`
+      );
+    }
+    if (entry.userIds.length > MAX_TEAM_MEMBERS) {
+      throw new HttpError(
+        400,
+        `Invalid request: 'winners[${index}].userIds' must have at most ${MAX_TEAM_MEMBERS} members`
       );
     }
     userIds = entry.userIds.map((id, memberIdx) => {
@@ -114,6 +122,13 @@ export function validateDeclareResultsBody(body) {
     throw new HttpError(
       400,
       "Invalid request: 'winners' must be a non-empty array"
+    );
+  }
+
+  if (body.winners.length > MAX_WINNER_ENTRIES) {
+    throw new HttpError(
+      400,
+      `Invalid request: 'winners' must have at most ${MAX_WINNER_ENTRIES} entries`
     );
   }
 
