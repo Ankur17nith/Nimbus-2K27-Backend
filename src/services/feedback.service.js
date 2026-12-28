@@ -1,10 +1,7 @@
+import { getDb as defaultGetDb } from "../lib/db.js";
 import { HttpError } from "../utils/httpError.js";
 import { awardFeedbackPoints } from "./points.service.js";
-
-async function defaultGetDb() {
-  const mod = await import("../lib/prisma.js");
-  return mod.prisma;
-}
+import { pointsChanged } from "./pointsChanges.js";
 
 /**
  * Event feedback service.
@@ -82,6 +79,7 @@ export function createFeedbackService({
           const pointsAwarded = await awardFeedbackPoints(tx, { userId: actor.id, event });
           return { created, pointsAwarded };
         });
+        pointsChanged(actor.id);
 
         return {
           id: created.id,

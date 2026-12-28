@@ -149,6 +149,14 @@ function makePointsDb({ pointTier = "STANDARD", absent = new Set() } = {}) {
         ledger.push(row);
         return { ...row };
       },
+      async createManyAndReturn({ data }) {
+        const rows = [];
+        for (const row of data) rows.push(await db.pointsLedger.create({ data: row }));
+        return rows;
+      },
+      async createMany(args) {
+        return { count: (await db.pointsLedger.createManyAndReturn(args)).length };
+      },
       async aggregate({ where }) {
         const sum = ledger
           .filter((l) => {
