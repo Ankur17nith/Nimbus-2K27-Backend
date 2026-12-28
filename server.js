@@ -23,6 +23,7 @@ import {
 import rejectNullCharacters from "./src/middleware/nullChar.middleware.js";
 import { assertMailConfig, checkMailServer } from "./src/utils/mailer.js";
 import { prisma } from "./src/lib/prisma.js";
+import { startCleanup } from "./src/jobs/cleanup.js";
 import notFound from "./src/middleware/notFound.middleware.js";
 import errorHandler from "./src/middleware/error.middleware.js";
 
@@ -32,7 +33,7 @@ const PORT = process.env.PORT || 3000;
 
 // Fail fast at boot if QR_SIGNING_SECRET or production auth config are invalid.
 getQrConfig();
-getAuthConfig();
+const authConfig = getAuthConfig();
 assertMailConfig();
 
 app.disable("x-powered-by");
@@ -43,7 +44,7 @@ if (process.env.TRUST_PROXY === "true" || process.env.TRUST_PROXY === "1") {
 app.use(securityHeaders);
 app.use(createCorsMiddleware());
 app.use(requestLogger);
-app.use(express.json());
+app.use(express.json({ limit: "64kb" }));
 app.use(rejectNullCharacters);
 
 app.use("/api/v1/health", healthRoutes);
@@ -70,7 +71,17 @@ if (isMain) {
     const server = app.listen(PORT, () => {
         console.log(`Nimbus backend running on port ${PORT}`);
         checkMailServer();
+        if (authConfig.isProd && authConfig.reservedEmails.length === 0) {
+            console.warn("ADMIN_EMAIL is not set, so anyone may sign up with the admin address");
+        }
+        startCleanup();
     });
+
+    // A client that sends its request too slowly must not hold a connection. Idle
+    // connections stay open longer than that, because the proxy uses them again.
+    server.headersTimeout = 15_000;
+    server.requestTimeout = 30_000;
+    server.keepAliveTimeout = 65_000;
 
     // Finish running requests before a deploy or "docker compose stop" ends the process.
     for (const signal of ["SIGTERM", "SIGINT"]) {
