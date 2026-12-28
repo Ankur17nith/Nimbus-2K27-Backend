@@ -1,12 +1,11 @@
 import "dotenv/config";
 import { PrismaPg } from "@prisma/adapter-pg";
+import { loadDbConfig } from "../config/db.config.js";
 import { PrismaClient } from "../generated/prisma/client.js";
 
 const globalForPrisma = globalThis;
 
-const adapter = new PrismaPg({
-  connectionString: process.env.DATABASE_URL,
-});
+const adapter = new PrismaPg(loadDbConfig());
 
 export const prisma =
   globalForPrisma.prisma ?? new PrismaClient({ adapter });
