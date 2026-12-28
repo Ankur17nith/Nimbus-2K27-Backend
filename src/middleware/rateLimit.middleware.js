@@ -12,6 +12,9 @@ export function getClientIp(req) {
   return req.ip || req.socket?.remoteAddress || "unknown";
 }
 
+// Above this many callers in one window, the ones that were quiet the longest are dropped.
+const MAX_KEYS = 50_000;
+
 /**
  * Creates an Express rate-limiting middleware using a sliding window of timestamps.
  *
@@ -23,6 +26,8 @@ export function getClientIp(req) {
  *   message?: string,
  *   now?: () => number,
  *   skip?: (req: any) => boolean,
+ *   countIf?: (res: any) => boolean,
+ *   maxKeys?: number,
  * }} options
  */
 export function createRateLimiter({
@@ -35,6 +40,7 @@ export function createRateLimiter({
   now = () => Date.now(),
   skip,
   countIf,
+  maxKeys = MAX_KEYS,
 } = {}) {
   if (!Number.isInteger(windowMs) || windowMs <= 0) {
     throw new Error("windowMs must be a positive integer");
@@ -45,27 +51,19 @@ export function createRateLimiter({
 
   /** @type {Map<string, number[]>} */
   const buckets = new Map();
-  let lastPruneAt = 0;
 
-  function pruneStaleBuckets(currentMs) {
-    if (currentMs - lastPruneAt < windowMs && buckets.size < 10_000) return;
-    lastPruneAt = currentMs;
-    const cutoff = currentMs - windowMs;
-    for (const [k, timestamps] of buckets.entries()) {
-      const fresh = timestamps.filter((t) => t > cutoff);
-      if (fresh.length === 0) {
-        buckets.delete(k);
-      } else {
-        buckets.set(k, fresh);
-      }
+  // Runs on a timer, so no request pays for it.
+  setInterval(() => {
+    const cutoff = now() - windowMs;
+    for (const [key, timestamps] of buckets) {
+      if (!(timestamps.at(-1) > cutoff)) buckets.delete(key);
     }
-  }
+  }, windowMs).unref();
 
   return function rateLimitMiddleware(req, res, next) {
     if (skip && skip(req)) return next();
 
     const currentMs = now();
-    pruneStaleBuckets(currentMs);
 
     const key = String(keyGenerator(req) || "anonymous");
     const cutoff = currentMs - windowMs;
@@ -95,7 +93,10 @@ export function createRateLimiter({
     }
 
     recent.push(currentMs);
+    // Added again at the end, so the first key is always the one quiet the longest.
+    buckets.delete(key);
     buckets.set(key, recent);
+    if (buckets.size > maxKeys) buckets.delete(buckets.keys().next().value);
 
     // With countIf, the slot is reserved now (so bursts cannot slip through) and
     // returned afterwards if the response turns out not to count.
@@ -170,3 +171,55 @@ export const feedbackRateLimiter = createRateLimiter({
     req.user?.id ? `feedback:${req.user.id}` : `feedback:ip:${getClientIp(req)}`,
   message: "Too many feedback requests. Please wait a minute.",
 });
+
+const perUser = (name) => (req) =>
+  req.user?.id ? `${name}:${req.user.id}` : `${name}:ip:${getClientIp(req)}`;
+
+/** Making a QR image keeps the processor busy, so this one is strict. */
+export const qrRenderRateLimiter = createRateLimiter({
+  windowMs: 60_000,
+  max: 30,
+  keyGenerator: perUser("qr:render"),
+  message: "Too many QR images requested. Please wait a minute.",
+});
+
+/** Students leaderboard. A long scroll in the app asks for one page after another. */
+export const studentsBoardRateLimiter = createRateLimiter({
+  windowMs: 60_000,
+  max: 60,
+  keyGenerator: perUser("board"),
+});
+
+/** Attendee list. The app loads all pages of an event at once, 100 names on each. */
+export const attendeesRateLimiter = createRateLimiter({
+  windowMs: 60_000,
+  max: 120,
+  keyGenerator: perUser("attendees"),
+});
+
+/** Every other signed-in route. */
+export const apiRateLimiter = createRateLimiter({
+  windowMs: 60_000,
+  max: 120,
+  keyGenerator: perUser("api"),
+});
+
+const publicUserRateLimiter = createRateLimiter({
+  windowMs: 60_000,
+  max: 120,
+  skip: (req) => !req.user?.id,
+  keyGenerator: perUser("public"),
+});
+
+const publicIpRateLimiter = createRateLimiter({
+  windowMs: 60_000,
+  max: readPositiveLimit(process.env.PUBLIC_IP_RATE_LIMIT, 300),
+  skip: (req) => Boolean(req.user?.id),
+  keyGenerator: (req) => `public:ip:${getClientIp(req)}`,
+});
+
+/**
+ * Routes that also work without an account. Signed-in callers are counted one by one,
+ * because the campus Wi-Fi puts many of them behind one address.
+ */
+export const publicRateLimiter = [publicUserRateLimiter, publicIpRateLimiter];

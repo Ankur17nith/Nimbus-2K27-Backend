@@ -783,7 +783,7 @@ describe("leaderboard.service & controller (clubs have no points)", () => {
       "utf8"
     );
     // Students route needs sign-in; club points routes stay removed
-    assert.match(routesSrc, /router\.get\(\s*"\/students",\s*requireAuth,\s*getStudentsLeaderboard/);
+    assert.match(routesSrc, /router\.get\(\s*"\/students",\s*requireAuth,\s*studentsBoardRateLimiter,\s*getStudentsLeaderboard/);
     assert.doesNotMatch(routesSrc, /\/points/);
 
     // Every write/audit route uses requireAuth and requireRole("ADMIN")

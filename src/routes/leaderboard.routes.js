@@ -5,6 +5,11 @@ import {
   requireRole,
 } from "../middleware/auth.middleware.js";
 import {
+  apiRateLimiter,
+  publicRateLimiter,
+  studentsBoardRateLimiter,
+} from "../middleware/rateLimit.middleware.js";
+import {
   addClub,
   getAuditHistory,
   getClubsLeaderboard,
@@ -20,13 +25,13 @@ const router = express.Router();
 // Students are ranked by points (GET /students); clubs are ranked by admins.
 // Club points are hidden and disabled even for admins; admins rank clubs manually
 // by moving them up/down or setting their order.
-router.get("/clubs", optionalAuth, getClubsLeaderboard);
-router.post("/clubs", requireAuth, requireRole("ADMIN"), addClub);
-router.put("/clubs/order", requireAuth, requireRole("ADMIN"), reorderClubs);
-router.put("/clubs/tie-order", requireAuth, requireRole("ADMIN"), reorderTiedClubs);
-router.get("/clubs/audit", requireAuth, requireRole("ADMIN"), getAuditHistory);
-router.patch("/clubs/:clubId/move", requireAuth, requireRole("ADMIN"), moveClub);
-router.delete("/clubs/:clubId", requireAuth, requireRole("ADMIN"), removeClub);
-router.get("/students", requireAuth, getStudentsLeaderboard);
+router.get("/clubs", optionalAuth, publicRateLimiter, getClubsLeaderboard);
+router.post("/clubs", requireAuth, requireRole("ADMIN"), apiRateLimiter, addClub);
+router.put("/clubs/order", requireAuth, requireRole("ADMIN"), apiRateLimiter, reorderClubs);
+router.put("/clubs/tie-order", requireAuth, requireRole("ADMIN"), apiRateLimiter, reorderTiedClubs);
+router.get("/clubs/audit", requireAuth, requireRole("ADMIN"), apiRateLimiter, getAuditHistory);
+router.patch("/clubs/:clubId/move", requireAuth, requireRole("ADMIN"), apiRateLimiter, moveClub);
+router.delete("/clubs/:clubId", requireAuth, requireRole("ADMIN"), apiRateLimiter, removeClub);
+router.get("/students", requireAuth, studentsBoardRateLimiter, getStudentsLeaderboard);
 
 export default router;
