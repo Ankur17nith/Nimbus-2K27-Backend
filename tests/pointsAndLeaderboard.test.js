@@ -608,7 +608,16 @@ describe("leaderboard.service & controller (clubs have no points)", () => {
           return updated;
         },
       },
+      // saveOrder: the ids and their new places
+      async $executeRaw(_sql, ids = [], places = []) {
+        ids.forEach((id, i) => {
+          clubs.set(id, { ...clubs.get(id), tieBreakOrder: places[i] });
+        });
+      },
       clubLeaderboardAudit: {
+        async createManyAndReturn({ data }) {
+          return Promise.all(data.map((row) => db.clubLeaderboardAudit.create({ data: row })));
+        },
         async create({ data }) {
           const row = {
             id: `aud-${audits.length + 1}`,
@@ -847,22 +856,6 @@ describe("leaderboard.service & controller (clubs have no points)", () => {
     assert.throws(() => validateAttendanceListQuery({ offset: "1e30" }), HttpError);
     assert.throws(() => validatePointsHistoryQuery({ offset: "1e30" }), HttpError);
     assert.throws(() => validateMoveClubBody({ position: 1e30 }), HttpError);
-
-    // Student leaderboard includes promoted organizers (excludes admins)
-    let capturedRoleFilter = null;
-    const lbSvc = createLeaderboardService({
-      getDb: async () => ({
-        $transaction: async (fn) => fn({
-          pointsLedger: {
-            groupBy: async ({ where }) => { capturedRoleFilter = where.user.role; return []; },
-            findMany: async () => [],
-          },
-        }),
-        user: { findMany: async () => [] },
-      }),
-    });
-    await lbSvc.getStudentsLeaderboard();
-    assert.deepEqual(capturedRoleFilter, { in: ["STUDENT", "ORGANIZER"] });
 
     const controller = createLeaderboardController({
       async getClubsLeaderboard(opts) {

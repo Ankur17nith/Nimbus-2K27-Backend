@@ -1,12 +1,10 @@
+import { getDb as defaultGetDb } from "../lib/db.js";
 import { HttpError } from "../utils/httpError.js";
+import { currentMark, lastChangeFor } from "./pointsChanges.js";
 export { validateLeaderboardQuery } from "../validators/leaderboard.validator.js";
 
 const DEFAULT_LEADERBOARD_LIMIT = 20;
-
-async function defaultGetDb() {
-  const mod = await import("../lib/prisma.js");
-  return mod.prisma;
-}
+const STUDENTS_BOARD_TTL_MS = 15_000;
 
 /**
  * Sorts clubs by admin-configured rank order (tieBreakOrder ASC),
@@ -90,6 +88,49 @@ async function lockClubRanking(tx) {
   }
 }
 
+const nameOrder = new Intl.Collator("en", { sensitivity: "base" });
+
+/**
+ * Adds up the ledger of every student and organizer. One statement sees one state of the
+ * ledger, so a result revision cannot land in the middle.
+ */
+async function readStudentsBoard(db) {
+  const rows = await db.$queryRaw`
+    SELECT u.id AS "userId", u.name, u.picture_url AS "pictureUrl", t.*
+    FROM (
+      SELECT
+        l.user_id,
+        SUM(l.amount)::int AS "totalPoints",
+        COALESCE(SUM(l.amount) FILTER (WHERE COALESCE(o.reason, l.reason) = 'attendance'), 0)::int AS "attendancePoints",
+        COALESCE(SUM(l.amount) FILTER (WHERE COALESCE(o.reason, l.reason) = 'winner_bonus'), 0)::int AS "winnerPoints",
+        COALESCE(SUM(l.amount) FILTER (WHERE COALESCE(o.reason, l.reason) = 'feedback'), 0)::int AS "feedbackPoints",
+        COALESCE(SUM(l.amount) FILTER (WHERE COALESCE(o.reason, l.reason) = 'sign_in'), 0)::int AS "signInPoints"
+      FROM points_ledger l
+      LEFT JOIN points_ledger o ON o.id = l.reverses_entry_id
+      GROUP BY l.user_id
+      HAVING SUM(l.amount) > 0
+    ) t
+    JOIN users u ON u.id = t.user_id
+    WHERE u.role IN ('student', 'organizer') AND u.is_active AND u.deleted_at IS NULL`;
+
+  return rankStudents(rows.map(({ user_id: _, ...row }) => row));
+}
+
+/** Equal totals share a rank (1, 1, 3) and are listed by name, then id. */
+export function rankStudents(rows) {
+  const sorted = [...rows].sort(
+    (a, b) =>
+      b.totalPoints - a.totalPoints ||
+      nameOrder.compare(a.name, b.name) ||
+      a.userId.localeCompare(b.userId)
+  );
+  let rank = 0;
+  return sorted.map((entry, index) => {
+    if (index === 0 || entry.totalPoints !== sorted[index - 1].totalPoints) rank = index + 1;
+    return { rank, ...entry };
+  });
+}
+
 /**
  * Creates the leaderboard service (students by points, clubs by admin order).
  * Club points are not stored, returned, or editable — even by admins.
@@ -99,6 +140,36 @@ export function createLeaderboardService({
   getDb = defaultGetDb,
   now = () => new Date(),
 } = {}) {
+  let board = null;
+  let loading = null;
+
+  /**
+   * The ranked list of all students, kept for a short time. At most one request reads it
+   * from the database, and the others wait for that answer. A user whose own points
+   * changed gets a list that was read after the change.
+   */
+  async function studentsBoard(userId) {
+    const needed = lastChangeFor(userId);
+    for (;;) {
+      if (board && board.until > now().getTime() && board.mark >= needed) return board;
+
+      if (!loading) {
+        const mark = currentMark();
+        const until = now().getTime() + STUDENTS_BOARD_TTL_MS;
+        const read = async () => {
+          const ranked = await readStudentsBoard(await getDb());
+          board = { mark, until, ranked, byUser: new Map(ranked.map((e) => [e.userId, e])) };
+          return board;
+        };
+        loading = { mark, result: read().finally(() => (loading = null)) };
+      }
+      const current = loading;
+      if (current.mark >= needed) return current.result;
+      // This one started before the change. Wait for it, then look again.
+      await current.result.catch(() => {});
+    }
+  }
+
   async function loadOrderedActiveClubs(client) {
     const clubs = await client.club.findMany({
       where: { isActive: true, deletedAt: null },
@@ -113,41 +184,44 @@ export function createLeaderboardService({
     return rankEntries(clubs);
   }
 
-  async function applyOrderWithAudit(tx, orderedClubs, actor, note, buildNote) {
-    const audits = [];
-    for (let i = 0; i < orderedClubs.length; i += 1) {
-      const club = orderedClubs[i];
-      const previousOrder = club.tieBreakOrder ?? 0;
-      const newOrder = i;
-      if (previousOrder === newOrder) continue;
-
-      await tx.club.update({
-        where: { id: club.id },
-        data: { tieBreakOrder: newOrder },
-      });
-
-      const audit = await tx.clubLeaderboardAudit.create({
-        data: {
-          clubId: club.id,
-          adminId: actor.id,
-          action: "REORDER_TIED",
-          previousOrder,
-          newOrder,
-          note: note ?? buildNote(club, previousOrder, newOrder),
-        },
-        select: {
-          id: true,
-          clubId: true,
-          adminId: true,
-          action: true,
-          previousOrder: true,
-          newOrder: true,
-          createdAt: true,
-        },
-      });
-      audits.push(audit);
+  /** Saves the place of each club that moved, in one statement. */
+  async function saveOrder(tx, orderedClubs) {
+    const moved = orderedClubs
+      .map((club, order) => ({ club, previousOrder: club.tieBreakOrder ?? 0, newOrder: order }))
+      .filter((m) => m.previousOrder !== m.newOrder);
+    if (moved.length > 0) {
+      const ids = moved.map((m) => m.club.id);
+      const orders = moved.map((m) => m.newOrder);
+      await tx.$executeRaw`
+        UPDATE clubs SET tie_break_order = moved.place, updated_at = now()
+        FROM unnest(${ids}::uuid[], ${orders}::int[]) AS moved(id, place)
+        WHERE clubs.id = moved.id`;
     }
-    return audits;
+    return moved;
+  }
+
+  async function applyOrderWithAudit(tx, orderedClubs, actor, note, buildNote) {
+    const moved = await saveOrder(tx, orderedClubs);
+    if (moved.length === 0) return [];
+    return tx.clubLeaderboardAudit.createManyAndReturn({
+      data: moved.map(({ club, previousOrder, newOrder }) => ({
+        clubId: club.id,
+        adminId: actor.id,
+        action: "REORDER_TIED",
+        previousOrder,
+        newOrder,
+        note: note ?? buildNote(club, previousOrder, newOrder),
+      })),
+      select: {
+        id: true,
+        clubId: true,
+        adminId: true,
+        action: true,
+        previousOrder: true,
+        newOrder: true,
+        createdAt: true,
+      },
+    });
   }
 
   function formatAuditSummary(a) {
@@ -167,104 +241,25 @@ export function createLeaderboardService({
      * Students ranked by the sum of their points ledger rows.
      * Equal totals share a rank (1, 1, 3); ties are listed by name, then id.
      * A REVERSAL counts against the bucket of the entry it reverses.
+     * Other students' new points may show up to 15 seconds late, the user's own at once.
      */
     async getStudentsLeaderboard({
       limit = DEFAULT_LEADERBOARD_LIMIT,
       offset = 0,
       userId = null,
     } = {}) {
-      const db = await getDb();
-      const student = {
-        role: { in: ["STUDENT", "ORGANIZER"] },
-        isActive: true,
-        deletedAt: null,
-      };
-
-      // One snapshot, so a result revision can't land between the two reads.
-      const [sums, reversals] = await db.$transaction(
-        async (tx) => [
-          await tx.pointsLedger.groupBy({
-            by: ["userId", "reason"],
-            where: { user: student },
-            _sum: { amount: true },
-          }),
-          await tx.pointsLedger.findMany({
-            where: { reason: "REVERSAL", user: student },
-            select: {
-              userId: true,
-              amount: true,
-              reversesEntry: { select: { reason: true } },
-            },
-          }),
-        ],
-        { isolationLevel: "RepeatableRead" }
-      );
-
-      const totals = new Map();
-      const add = (id, reason, amount) => {
-        const row = totals.get(id) ?? {
-          totalPoints: 0,
-          attendancePoints: 0,
-          winnerPoints: 0,
-          feedbackPoints: 0,
-          signInPoints: 0,
-        };
-        row.totalPoints += amount;
-        if (reason === "ATTENDANCE") row.attendancePoints += amount;
-        if (reason === "WINNER_BONUS") row.winnerPoints += amount;
-        if (reason === "FEEDBACK") row.feedbackPoints += amount;
-        if (reason === "SIGN_IN") row.signInPoints += amount;
-        totals.set(id, row);
-      };
-      for (const row of sums) {
-        if (row.reason !== "REVERSAL") {
-          add(row.userId, row.reason, row._sum.amount ?? 0);
-        }
-      }
-      for (const row of reversals) {
-        add(row.userId, row.reversesEntry?.reason, row.amount);
-      }
-
-      const scorers = [...totals].filter(([, t]) => t.totalPoints > 0);
-      const users = await db.user.findMany({
-        where: { id: { in: scorers.map(([id]) => id) } },
-        select: { id: true, name: true, pictureUrl: true },
-      });
-      const userById = new Map(users.map((u) => [u.id, u]));
-
-      const ranked = scorers
-        .map(([id, t]) => ({
-          userId: id,
-          name: userById.get(id)?.name ?? "",
-          pictureUrl: userById.get(id)?.pictureUrl ?? null,
-          ...t,
-        }))
-        .sort(
-          (a, b) =>
-            b.totalPoints - a.totalPoints ||
-            a.name.localeCompare(b.name, "en", { sensitivity: "base" }) ||
-            a.userId.localeCompare(b.userId)
-        );
-
-      let rank = 0;
-      const withRanks = ranked.map((entry, index) => {
-        if (index === 0 || entry.totalPoints !== ranked[index - 1].totalPoints) {
-          rank = index + 1;
-        }
-        return { rank, ...entry };
-      });
-
-      const items = withRanks.slice(offset, offset + limit);
+      const board = await studentsBoard(userId);
+      const items = board.ranked.slice(offset, offset + limit);
       return {
         serverTime: now().toISOString(),
         mode: "students",
         items,
-        me: withRanks.find((e) => e.userId === userId) ?? null,
+        me: board.byUser.get(userId) ?? null,
         pagination: {
           limit,
           offset,
-          total: withRanks.length,
-          hasMore: offset + items.length < withRanks.length,
+          total: board.ranked.length,
+          hasMore: offset + items.length < board.ranked.length,
         },
       };
     },
@@ -433,15 +428,7 @@ export function createLeaderboardService({
           },
         });
 
-        const remaining = await loadOrderedActiveClubs(tx);
-        for (let i = 0; i < remaining.length; i += 1) {
-          if ((remaining[i].tieBreakOrder ?? 0) !== i) {
-            await tx.club.update({
-              where: { id: remaining[i].id },
-              data: { tieBreakOrder: i },
-            });
-          }
-        }
+        await saveOrder(tx, await loadOrderedActiveClubs(tx));
 
         return removeAudit;
       });
