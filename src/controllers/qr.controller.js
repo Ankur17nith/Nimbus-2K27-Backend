@@ -1,7 +1,9 @@
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import * as defaultQrService from "../services/qr.service.js";
 import * as defaultQrScanService from "../services/qrScan.service.js";
 import { QrError, qrError } from "../utils/qrError.js";
-import { renderQrSvg, renderQrSvgDataUri } from "../utils/qrSvg.js";
+import { renderQrSvg, svgDataUri } from "../utils/qrSvg.js";
 import { HttpError } from "../utils/httpError.js";
 import {
   validateAttendanceListQuery,
@@ -51,6 +53,9 @@ export function createQrController({
     };
   }
 
+  /** ?includeSvg=true adds a drawn image to each code, for a screen that cannot draw one. */
+  const codeOptions = (req) => ({ includeSvg: req.query?.includeSvg === "true" });
+
   /** QR codes must never be cached by the app, a proxy or the browser. */
   function noStore(res) {
     res.set("Cache-Control", "no-store");
@@ -64,7 +69,7 @@ export function createQrController({
     startSession: handle(async (req, res) => {
       const actor = requireUser(req);
       const eventId = validateUuidParam(req.params?.eventId, "eventId");
-      const data = await qrService.startSession(eventId, actor);
+      const data = await qrService.startSession(eventId, actor, codeOptions(req));
 
       noStore(res);
       res.status(201).json({ success: true, data });
@@ -77,7 +82,7 @@ export function createQrController({
     getActiveSession: handle(async (req, res) => {
       const actor = requireUser(req);
       const eventId = validateUuidParam(req.params?.eventId, "eventId");
-      const data = await qrService.getActiveSession(eventId, actor);
+      const data = await qrService.getActiveSession(eventId, actor, codeOptions(req));
 
       noStore(res);
       res.status(200).json({ success: true, data });
@@ -90,7 +95,7 @@ export function createQrController({
     getCode: handle(async (req, res) => {
       const actor = requireUser(req);
       const sessionId = validateUuidParam(req.params?.sessionId, "sessionId");
-      const data = await qrService.getCurrentCode(sessionId, actor);
+      const data = await qrService.getCurrentCode(sessionId, actor, codeOptions(req));
 
       noStore(res);
       res.status(200).json({ success: true, data });
@@ -141,15 +146,32 @@ export function createQrController({
     exportEventAttendanceCsv: handle(async (req, res) => {
       const actor = requireUser(req);
       const eventId = validateUuidParam(req.params?.eventId, "eventId");
-      const { filename, csv } = await qrService.exportEventAttendanceCsv(
+      const { filename, chunks } = await qrService.exportEventAttendanceCsv(
         eventId,
         actor
       );
 
+      // Read before the headers go out, so an early failure still gets a proper answer.
+      const first = await chunks.next();
+
       noStore(res);
       res.set("Content-Type", "text/csv; charset=utf-8");
       res.set("Content-Disposition", `attachment; filename="${filename}"`);
-      res.status(200).send(csv);
+      res.status(200);
+      try {
+        await pipeline(
+          Readable.from(
+            (async function* () {
+              yield first.value;
+              yield* chunks;
+            })()
+          ),
+          res
+        );
+      } catch (err) {
+        // The connection is closed by now, so the app sees a failed download, not a short file.
+        console.error("Attendance export stopped:", err.message);
+      }
     }),
 
     /**
@@ -166,6 +188,7 @@ export function createQrController({
         userId: user.id,
         ...(deviceId ? { deviceId } : {}),
         ...(eventId ? { eventId } : {}),
+        ...(req.accountChecked ? { accountChecked: true } : {}),
       });
 
       noStore(res);
@@ -206,7 +229,7 @@ export function createQrController({
           data: {
             text,
             svg,
-            dataUri: renderQrSvgDataUri(text, { size }),
+            dataUri: svgDataUri(svg),
           },
         });
         return;

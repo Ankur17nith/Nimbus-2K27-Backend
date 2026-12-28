@@ -1,13 +1,4 @@
-const IST_FORMATTER = new Intl.DateTimeFormat("en-CA", {
-  timeZone: "Asia/Kolkata",
-  year: "numeric",
-  month: "2-digit",
-  day: "2-digit",
-  hour: "2-digit",
-  minute: "2-digit",
-  second: "2-digit",
-  hourCycle: "h23",
-});
+const IST_OFFSET_MS = 5.5 * 60 * 60_000; // India has one time zone and no summer time.
 
 /**
  * Formats a Date in IST (Asia/Kolkata) as "YYYY-MM-DD HH:mm:ss IST".
@@ -15,10 +6,8 @@ const IST_FORMATTER = new Intl.DateTimeFormat("en-CA", {
  * @returns {string}
  */
 export function formatIstTimestamp(date) {
-  const parts = Object.fromEntries(
-    IST_FORMATTER.formatToParts(date).map((p) => [p.type, p.value])
-  );
-  return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}:${parts.second} IST`;
+  const shifted = new Date(date.getTime() + IST_OFFSET_MS).toISOString();
+  return `${shifted.slice(0, 10)} ${shifted.slice(11, 19)} IST`;
 }
 
 /**
@@ -38,7 +27,7 @@ export function escapeCsvCell(value) {
   return text;
 }
 
-export const ATTENDANCE_CSV_HEADERS = Object.freeze([
+const ATTENDANCE_CSV_HEADERS = [
   "name",
   "email",
   "roll_number",
@@ -49,10 +38,12 @@ export const ATTENDANCE_CSV_HEADERS = Object.freeze([
   "rating",
   "feedback_options",
   "comment",
-]);
+];
+
+export const ATTENDANCE_CSV_HEADER_LINE = `${ATTENDANCE_CSV_HEADERS.join(",")}\r\n`;
 
 /**
- * Serializes attendance rows joined with optional feedback into CSV text.
+ * Serializes attendance rows joined with optional feedback into CSV lines, without the header.
  * @param {Array<{
  *   name: string | null,
  *   email: string | null,
@@ -67,8 +58,8 @@ export const ATTENDANCE_CSV_HEADERS = Object.freeze([
  * }>} rows
  * @returns {string}
  */
-export function buildAttendanceFeedbackCsv(rows) {
-  const lines = [ATTENDANCE_CSV_HEADERS.join(",")];
+export function buildAttendanceCsvLines(rows) {
+  const lines = [];
   for (const row of rows) {
     const options = Array.isArray(row.feedbackOptions)
       ? row.feedbackOptions.join(";")
@@ -90,5 +81,5 @@ export function buildAttendanceFeedbackCsv(rows) {
         .join(",")
     );
   }
-  return `${lines.join("\r\n")}\r\n`;
+  return lines.map((line) => `${line}\r\n`).join("");
 }
