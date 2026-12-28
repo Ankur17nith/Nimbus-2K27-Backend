@@ -1,6 +1,12 @@
 import express from "express";
+import { getDb } from "../lib/db.js";
 import { requireAuth } from "../middleware/auth.middleware.js";
-import { createRateLimiter, getClientIp, readPositiveLimit } from "../middleware/rateLimit.middleware.js";
+import {
+  apiRateLimiter,
+  createRateLimiter,
+  getClientIp,
+  readPositiveLimit,
+} from "../middleware/rateLimit.middleware.js";
 import {
   googleLogin,
   login,
@@ -16,7 +22,7 @@ import {
   changePassword,
 } from "../controllers/auth.controller.js";
 import { getAuthConfig } from "../config/auth.config.js";
-import { DEVICE_TOKEN_HEADER, isDeviceTokenValid } from "../utils/deviceToken.js";
+import { DEVICE_TOKEN_HEADER, readDeviceToken } from "../utils/deviceToken.js";
 
 const router = express.Router();
 
@@ -34,13 +40,40 @@ const refreshRateLimiter = createRateLimiter({
   message: "Too many token refresh requests. Please wait a minute.",
 });
 
+const logoutRateLimiter = createRateLimiter({
+  windowMs: 60_000,
+  max: readPositiveLimit(process.env.REFRESH_IP_RATE_LIMIT, 300),
+  keyGenerator: (req) => `logout:ip:${getClientIp(req)}`,
+});
+
 // Brute-force guards, on top of the per-IP limit above. Only failures count.
 const emailKey = (req) =>
   typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase().slice(0, 254) : "";
 
-// A device that has signed in to this account before (see utils/deviceToken.js).
-const isKnownDevice = (req) =>
-  isDeviceTokenValid(req.get(DEVICE_TOKEN_HEADER), emailKey(req), getAuthConfig().accessSecret);
+/**
+ * Finds out whether this device has signed in to this account before (see
+ * utils/deviceToken.js). Only a genuine token leads to a look at the database.
+ */
+async function findKnownDevice(req, _res, next) {
+  const email = emailKey(req);
+  const version = readDeviceToken(
+    req.get(DEVICE_TOKEN_HEADER),
+    email,
+    getAuthConfig().deviceTokenSecret
+  );
+  if (version !== null) {
+    try {
+      const db = await getDb();
+      const user = await db.user.findUnique({ where: { email }, select: { tokenVersion: true } });
+      req.knownDevice = user?.tokenVersion === version;
+    } catch (err) {
+      return next(err);
+    }
+  }
+  return next();
+}
+
+const isKnownDevice = (req) => req.knownDevice === true;
 
 const failures = (options) =>
   createRateLimiter({
@@ -54,6 +87,7 @@ const wrongPassword = (res) => res.statusCode === 401;
 const wrongCode = (res) => res.statusCode === 400;
 
 const emailLoginRateLimiter = [
+  findKnownDevice,
   // Per email and source.
   failures({
     countIf: wrongPassword,
@@ -95,8 +129,8 @@ router.post("/reset-password", authRateLimiter, codeRateLimiter, resetPassword);
 router.post("/change-password", authRateLimiter, requireAuth, changePassword);
 router.post("/google", authRateLimiter, googleLogin);
 router.post("/refresh", refreshRateLimiter, refresh);
-router.post("/logout", logout);
-router.post("/logout-all", requireAuth, logoutAll);
-router.get("/me", requireAuth, me);
+router.post("/logout", logoutRateLimiter, logout);
+router.post("/logout-all", requireAuth, apiRateLimiter, logoutAll);
+router.get("/me", requireAuth, apiRateLimiter, me);
 
 export default router;

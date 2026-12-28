@@ -693,6 +693,8 @@ describe("auth.validator & auth.controller", () => {
         googleClientIds: ["client-1"],
         allowedEmailDomains: [],
         accessSecret: "test-secret-that-is-at-least-32-chars-long",
+        emailCodeSecret: "test-code-secret-that-is-at-least-32-chars",
+        deviceTokenSecret: "test-device-secret-that-is-at-least-32-chars",
         issuer: "nimbus",
         accessExpiresSeconds: 900,
         refreshExpiresMs: 86400_000,

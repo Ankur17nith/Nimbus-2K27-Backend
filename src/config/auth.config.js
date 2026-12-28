@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { hkdfSync, randomBytes } from "node:crypto";
 import { isDevOrTest } from "./runtimeEnv.js";
 
 export const DEFAULT_ACCESS_EXPIRES_SECONDS = 15 * 60; // 15 minutes
@@ -18,9 +18,28 @@ function readPositiveInt(raw, name, fallback) {
 }
 
 /**
+ * A separate key for one purpose, so that a leak of one key does not open the others.
+ * It is worked out from the JWT secret unless the server sets its own.
+ */
+function readPurposeSecret(env, name, accessSecret, purpose) {
+  const own = env[name];
+  if (typeof own === "string" && own.length > 0) {
+    if (own.length < MIN_JWT_SECRET_LENGTH) {
+      throw new Error(`${name} must be at least ${MIN_JWT_SECRET_LENGTH} characters`);
+    }
+    return own;
+  }
+  return Buffer.from(hkdfSync("sha256", accessSecret, "", `nimbus:${purpose}`, 32)).toString(
+    "base64url"
+  );
+}
+
+/**
  * Loads and validates authentication & Google OAuth configuration.
  *
  *   JWT_ACCESS_SECRET           required unless NODE_ENV is development or test (>= 32 chars)
+ *   EMAIL_CODE_SECRET           optional own key for emailed codes (>= 32 chars)
+ *   DEVICE_TOKEN_SECRET         optional own key for device tokens (>= 32 chars)
  *   JWT_ACCESS_EXPIRES_SECONDS  access token lifetime in seconds (default 900)
  *   JWT_REFRESH_EXPIRES_DAYS    refresh token lifetime in days (default 30)
  *   GOOGLE_CLIENT_IDS           comma-separated OAuth client IDs (Web/Android/iOS)
@@ -90,6 +109,8 @@ export function loadAuthConfig(env = process.env) {
     isProd,
     reservedEmails,
     accessSecret,
+    emailCodeSecret: readPurposeSecret(env, "EMAIL_CODE_SECRET", accessSecret, "email-code"),
+    deviceTokenSecret: readPurposeSecret(env, "DEVICE_TOKEN_SECRET", accessSecret, "device-token"),
     accessExpiresSeconds,
     refreshExpiresDays,
     refreshExpiresMs: refreshExpiresDays * 24 * 60 * 60 * 1000,
@@ -101,6 +122,10 @@ export function loadAuthConfig(env = process.env) {
   });
 }
 
+let cachedConfig;
+
+/** Process-wide config, read and checked once. */
 export function getAuthConfig() {
-  return loadAuthConfig(process.env);
+  cachedConfig ??= loadAuthConfig();
+  return cachedConfig;
 }
