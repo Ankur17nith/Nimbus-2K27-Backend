@@ -1156,6 +1156,57 @@ paths:
         "200":
           description: Success
 
+  /leaderboards/clubs/{clubId}/logo:
+    parameters:
+      - in: path
+        name: clubId
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      tags: [Leaderboards]
+      summary: Picture of a club
+      responses:
+        "200":
+          description: PNG file
+          content:
+            image/png:
+              schema:
+                type: string
+                format: binary
+        "404":
+          description: The club has no picture
+    put:
+      tags: [Leaderboards]
+      summary: Set the picture of a club (ADMIN, or an ORGANIZER who leads it)
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          image/png:
+            schema:
+              type: string
+              format: binary
+      responses:
+        "200":
+          description: The club with its new logoUrl
+        "400":
+          description: Not a PNG file, or more than 512 x 512 pixels
+        "403":
+          description: Not the organizer's own club
+        "413":
+          description: More than 128 KB
+    delete:
+      tags: [Leaderboards]
+      summary: Remove the picture of a club (ADMIN, or an ORGANIZER who leads it)
+      security:
+        - BearerAuth: []
+      responses:
+        "200":
+          description: Success
+
   /leaderboards/clubs/{clubId}/move:
     patch:
       tags: [Leaderboards]

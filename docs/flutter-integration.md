@@ -105,6 +105,7 @@ The device ID is **required** (4-128 characters). Without it the scan returns `4
   * Move club up/down or to rank: `PATCH /leaderboards/clubs/:clubId/move` (`{ "direction": "up" | "down", "steps"?: 1 }` or `{ "position": 1 }`).
   * Set full/partial order: `PUT /leaderboards/clubs/order` (`{ "orderedClubIds": ["..."], "note?" }`; `/clubs/tie-order` also aliases this).
   * Remove club: `DELETE /leaderboards/clubs/:clubId`.
+  * Club picture (admin, or an organizer for the club they lead): `PUT /leaderboards/clubs/:clubId/logo` with a PNG file as the body (`Content-Type: image/png`, at most 128 KB and 512 x 512 pixels). `DELETE` on the same path removes it. An uploaded picture has a `logoUrl` that starts with `/`: put the API address (`.../api/v1`) in front of it. It changes with every upload, so the picture can be cached for good.
   * Audit history (no points): `GET /leaderboards/clubs/audit?limit=20&offset=0`.
 * **Winners (organizer or admin):** `GET /points/events/:eventId/results` returns the current `winners[]`. `POST` declares them once the event has ended, `PUT` replaces them.
 * **Users (admin):** `GET /admin/users?search=&role=&limit=&offset=`, `GET /admin/users/:userId/points`, `PATCH /admin/users/:userId/role` (`{ "role", "clubId"? }`, where `clubId` is the club an organizer runs events for), `PATCH /admin/users/:userId/status` (`{ "isActive" }`).

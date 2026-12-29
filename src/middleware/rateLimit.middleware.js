@@ -190,6 +190,13 @@ export const studentsBoardRateLimiter = createRateLimiter({
   keyGenerator: perUser("board"),
 });
 
+/** Club pictures. A whole campus behind one address may open the board at once. */
+export const logoRateLimiter = createRateLimiter({
+  windowMs: 60_000,
+  max: 6000,
+  keyGenerator: (req) => `logo:ip:${getClientIp(req)}`,
+});
+
 /** Attendee list. The app loads all pages of an event at once, 100 names on each. */
 export const attendeesRateLimiter = createRateLimiter({
   windowMs: 60_000,
