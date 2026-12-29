@@ -4,6 +4,7 @@ import express from "express";
 import request from "supertest";
 import sharp from "sharp";
 
+import errorHandler from "../src/middleware/error.middleware.js";
 import { createEventPostersService } from "../src/services/eventPosters.service.js";
 import { makePoster } from "../src/utils/posterImage.js";
 import { validatePosterBody, validatePosterSize } from "../src/validators/poster.validator.js";
@@ -136,6 +137,16 @@ describe("event posters", () => {
     await service.removePoster(EVENT, OWNER);
     assert.equal(events.get(EVENT).posterUrl, null);
     await assert.rejects(service.getPoster(EVENT, "large"), { statusCode: 404 });
+  });
+
+  it("say how large a file may be", async () => {
+    const app = express().use(express.raw({ type: "image/png", limit: 5 * 1024 * 1024 }), errorHandler);
+    const answer = await request(app)
+      .put("/")
+      .set("Content-Type", "image/png")
+      .send(Buffer.alloc(6_000_000));
+    assert.equal(answer.status, 413);
+    assert.match(answer.body.message, /limit is 5120 KB/);
   });
 
   it("need an account to change", async () => {
