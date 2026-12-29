@@ -199,12 +199,24 @@ model Club {
   updatedAt     DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
   deletedAt     DateTime? @map("deleted_at") @db.Timestamptz(3)
 
+  logo              ClubLogo?
   memberships       ClubMembership[]
   events            Event[]
   leaderboardAudits ClubLeaderboardAudit[]
   eventRankings     EventClubRanking[]
 
   @@map("clubs")
+}
+
+/// The picture of a club, a small PNG file. clubs.logo_url holds its address.
+model ClubLogo {
+  clubId    String   @id @map("club_id") @db.Uuid
+  data      Bytes
+  updatedAt DateTime @map("updated_at") @db.Timestamptz(3)
+
+  club Club @relation(fields: [clubId], references: [id], onDelete: Cascade)
+
+  @@map("club_logos")
 }
 
 model ClubMembership {
