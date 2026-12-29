@@ -16,7 +16,7 @@ All responses follow a consistent JSON envelope:
 
 ## 1. Authentication (Email Sign-In + Token Refresh)
 
-The app signs in with Google through Firebase Auth: send the Firebase ID token from `user.getIdToken()` to `POST /auth/google` as `{ "idToken": "<firebase_id_token>" }`. It answers `503 GOOGLE_AUTH_NOT_CONFIGURED` until the backend sets `FIREBASE_PROJECT_ID`. (Without it, `GOOGLE_CLIENT_IDS` enables raw Google ID tokens instead.) Email sign-in also works.
+The app signs in with Google through Firebase Auth: send the Firebase ID token from `user.getIdToken()` to `POST /auth/google` as `{ "idToken": "<firebase_id_token>" }`. It answers `503 GOOGLE_AUTH_NOT_CONFIGURED` until the backend sets `FIREBASE_PROJECT_ID`. (Without it, `GOOGLE_CLIENT_IDS` enables raw Google ID tokens instead.) Email sign-in also works. `POST /auth/check-email` with `{ "email" }` answers `{ "allowed": true | false }`: ask it right after the account chooser to refuse a wrong account before the Firebase steps.
 
 1. **Sign up:** `POST /auth/register` with `{ "email", "password" (8-128 chars), "name" }` returns `201` and `{ "verificationRequired": true, "email" }`. There are **no tokens yet**. Show a code screen.
    Then `POST /auth/verify-email` with `{ "email", "password", "code", "name?" }` returns a session. The password and name sent here are the ones saved, so send what the user typed on the sign-up screen. `400 INVALID_CODE` means wrong or expired (60 minutes, 5 guesses). The code is **8 letters and digits**, so use a text keyboard; case does not matter. `POST /auth/resend-verification` `{ "email" }` sends another (at most once a minute, 5 an hour).
