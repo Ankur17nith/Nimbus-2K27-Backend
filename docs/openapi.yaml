@@ -633,6 +633,71 @@ paths:
         "409":
           description: Cannot edit a cancelled event
 
+  /events/{id}/poster:
+    parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      tags: [Events]
+      summary: Poster of an event
+      parameters:
+        - in: query
+          name: size
+          description: small is for lists, at most 320 x 400 pixels
+          schema:
+            type: string
+            enum: [small, large]
+            default: large
+      responses:
+        "200":
+          description: WebP file
+          content:
+            image/webp:
+              schema:
+                type: string
+                format: binary
+        "404":
+          description: The event has no poster
+    put:
+      tags: [Admin Events]
+      summary: Set the poster of an event (ADMIN, creator, or assigned organizer)
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          image/jpeg:
+            schema:
+              type: string
+              format: binary
+          image/png:
+            schema:
+              type: string
+              format: binary
+      responses:
+        "200":
+          description: The new posterUrl
+        "400":
+          description: Not a JPG or PNG file that can be read
+        "403":
+          description: Not an event of this organizer
+        "409":
+          description: Cannot edit a cancelled event
+        "413":
+          description: More than 5 MB
+    delete:
+      tags: [Admin Events]
+      summary: Remove the poster of an event (ADMIN, creator, or assigned organizer)
+      security:
+        - BearerAuth: []
+      responses:
+        "200":
+          description: Success
+
   /events/{id}/publish:
     post:
       tags: [Admin Events]

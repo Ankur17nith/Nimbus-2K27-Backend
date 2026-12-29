@@ -6,7 +6,7 @@ import {
 } from "../middleware/auth.middleware.js";
 import {
   apiRateLimiter,
-  logoRateLimiter,
+  pictureRateLimiter,
   publicRateLimiter,
   studentsBoardRateLimiter,
 } from "../middleware/rateLimit.middleware.js";
@@ -38,7 +38,7 @@ router.delete("/clubs/:clubId", requireAuth, requireRole("ADMIN"), apiRateLimite
 
 // The service also checks that the organizer leads this club.
 const staff = [requireAuth, requireRole("ORGANIZER", "ADMIN"), apiRateLimiter];
-router.get("/clubs/:clubId/logo", logoRateLimiter, getLogo);
+router.get("/clubs/:clubId/logo", pictureRateLimiter, getLogo);
 router.put(
   "/clubs/:clubId/logo",
   staff,

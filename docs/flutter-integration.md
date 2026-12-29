@@ -40,6 +40,8 @@ The app signs in with Google through Firebase Auth: send the Firebase ID token f
 * `GET /events?status=all&limit=20` (attach `Authorization: Bearer <token>` if signed in so `attendance.hasMarked` is populated).
 * Show the **Mark Attendance** button when `event.attendance.canMarkAttendance == true`.
 * Display `event.pointTier` (`small` / `standard` / `flagship` — winner pools of 60 / 120 / 180, with +15 attendance, 75% solo cap, and +15 minimum winner floor).
+* `event.posterUrl` is `null` or the poster of the event. Put the API address (`.../api/v1`) in front of it, and add `&size=small` in lists. It changes with every upload, so the picture can be cached for good.
+* Organizers and admins set a poster with `PUT /events/:id/poster` and a JPG or PNG file as the body (`Content-Type: image/jpeg` or `image/png`, at most 5 MB, best 1080 x 1350 pixels). `DELETE` on the same path removes it. A new event needs its id first: create it, send the poster, then publish.
 * Note: Showing/hiding the CTA is UX only; the backend enforces all rules on `POST /attendance/scan`.
 
 ---
